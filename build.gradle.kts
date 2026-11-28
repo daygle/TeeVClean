@@ -16,7 +16,7 @@ buildscript {
             classpath("org.bitbucket.b_c:jose4j:0.9.6")
             // GHSA-9pwp-9qqc-pr26 (critical), GHSA-qp49-qgx5-5m26 (high), GHSA-wg6q-6289-32hp
             // (moderate). The Bouncy Castle modules move together to stay binary-compatible.
-            classpath("org.bouncycastle:bcprov-jdk18on:1.85")
+            classpath("org.bouncycastle:bcprov-jdk18on:1.87")
             classpath("org.bouncycastle:bcpkix-jdk18on:1.85")
             classpath("org.bouncycastle:bcutil-jdk18on:1.85")
             // GHSA-2363-cqg2-863c (high): XML external entity injection.
