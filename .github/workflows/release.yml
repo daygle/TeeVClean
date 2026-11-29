@@ -17,7 +17,7 @@ jobs:
   release:
     name: Build AAB and publish to GitHub Releases
     # Pinned like Android CI, so a runner image change can't alter a release unannounced.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
 
     steps:
@@ -28,6 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          check-latest: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1

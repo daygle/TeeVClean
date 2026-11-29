@@ -13,7 +13,7 @@ buildscript {
             // GHSA-7r82-7xv7-xcpj (moderate): request URI handling.
             classpath("org.apache.httpcomponents:httpclient:4.5.14")
             // GHSA-3677-xxcr-wjqv (high): DoS via compressed JWE content.
-            classpath("org.bitbucket.b_c:jose4j:0.9.6")
+            classpath("org.bitbucket.b_c:jose4j:0.9.7")
             // GHSA-9pwp-9qqc-pr26 (critical), GHSA-qp49-qgx5-5m26 (high), GHSA-wg6q-6289-32hp
             // (moderate). The Bouncy Castle modules move together to stay binary-compatible.
             classpath("org.bouncycastle:bcprov-jdk18on:1.87")
@@ -26,7 +26,7 @@ buildscript {
 }
 
 plugins {
-    id("com.android.application") version "9.5.2" apply false
+    id("com.android.application") version "9.5.3" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
 }
 
