@@ -18,7 +18,7 @@ buildscript {
             // (moderate). The Bouncy Castle modules move together to stay binary-compatible.
             classpath("org.bouncycastle:bcprov-jdk18on:1.87")
             classpath("org.bouncycastle:bcpkix-jdk18on:1.87")
-            classpath("org.bouncycastle:bcutil-jdk18on:1.85")
+            classpath("org.bouncycastle:bcutil-jdk18on:1.87")
             // GHSA-2363-cqg2-863c (high): XML external entity injection.
             classpath("org.jdom:jdom2:2.0.6.1")
         }
