@@ -7,7 +7,7 @@ buildscript {
     dependencies {
         constraints {
             // GHSA-xxph-c9ww-hj94 (high): unbounded allocation deserializing compact collections.
-            classpath("com.google.guava:guava:33.7.2-jre")
+            classpath("com.google.guava:guava:33.8.0-jre")
             // GHSA-j288-q9x7-2f5v (moderate): uncontrolled recursion on long inputs.
             classpath("org.apache.commons:commons-lang3:3.18.0")
             // GHSA-7r82-7xv7-xcpj (moderate): request URI handling.
