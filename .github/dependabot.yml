@@ -13,6 +13,11 @@ updates:
       kotlin:
         patterns:
           - "org.jetbrains.kotlin*:*"
+    ignore:
+      # CodeQL's Java/Kotlin extractor still stops at Kotlin 2.4.x, and 2.5.0 makes its
+      # autobuild fail (github/codeql#23167). Remove this once CodeQL supports Kotlin 2.5.
+      - dependency-name: "org.jetbrains.kotlin.plugin.compose"
+        versions: [">= 2.5.0"]
 
   # Action versions pinned in .github/workflows.
   - package-ecosystem: "github-actions"
