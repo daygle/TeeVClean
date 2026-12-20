@@ -33,7 +33,7 @@ jobs:
     # Caches Gradle state between runs (written from main, read by pull requests) and verifies
     # gradle-wrapper.jar against Gradle's published checksums before anything runs it.
     - name: Set up Gradle
-      uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
     # The same checks the release workflow gates on (release lint, no Gradle warnings), so a
     # problem shows up on the pull request rather than when a version is tagged.
     - name: Build, test and lint
