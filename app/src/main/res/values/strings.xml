@@ -208,6 +208,20 @@
         <item quantity="one">Delete %1$d Extra Copy</item>
         <item quantity="other">Delete %1$d Extra Copies</item>
     </plurals>
+    <string name="old_items">Old Captures &amp; Empty Folders</string>
+    <string name="old_items_card_desc">Review screenshots and screen recordings over 30 days old, and folders with nothing in them.</string>
+    <string name="old_items_desc">Screenshots and recordings over 30 days old, and folders with no files. Apps create their folders again if they need them.</string>
+    <string name="old_items_needs_access">TeeVClean needs All Files Access to find old screenshots, recordings and empty folders.</string>
+    <string name="no_old_items">No old captures or empty folders found.</string>
+    <string name="old_captures">Old Screenshots &amp; Recordings</string>
+    <string name="empty_folders">Empty Folders</string>
+    <string name="empty">Empty</string>
+    <string name="confirm_delete_old_items">Delete Selected Items?</string>
+    <plurals name="confirm_delete_empty_folders">
+        <item quantity="one">%1$d empty folder will be removed.</item>
+        <item quantity="other">%1$d empty folders will be removed.</item>
+    </plurals>
+
     <string name="storage_alert">Low Storage Alert</string>
     <string name="storage_alert_desc">Get a notification when more than %1$d%% of internal storage is used. Checked a few times a day; nothing is deleted.</string>
     <string name="storage_alert_on">On</string>

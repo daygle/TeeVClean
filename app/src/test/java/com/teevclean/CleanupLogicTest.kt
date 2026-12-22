@@ -172,6 +172,20 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `old captures are known by name or folder and need a known age`() {
+        val now = 100 * day
+        val old = now - 31 * day
+        assertTrue(FileClassifier.isOldCapture("Screenshot_20260101.png", "Pictures", old, now))
+        assertTrue(FileClassifier.isOldCapture("screen-recording 1.mp4", "Movies", old, now))
+        assertTrue(FileClassifier.isOldCapture("IMG_1.jpg", "Screen Recordings", old, now))
+        assertFalse("recent", FileClassifier.isOldCapture("Screenshot_1.png", "Screenshots", now - 29 * day, now))
+        assertFalse("unknown date", FileClassifier.isOldCapture("Screenshot_1.png", "Screenshots", 0, now))
+        assertFalse("not a picture", FileClassifier.isOldCapture("notes.txt", "Screenshots", old, now))
+        assertFalse("own photo", FileClassifier.isOldCapture("holiday.jpg", "Pictures", old, now))
+        assertFalse("a film", FileClassifier.isOldCapture("Screen Time.mkv", "Movies", old, now))
+    }
+
+    @Test
     fun `volume tells internal storage and each drive apart`() {
         assertEquals("/storage/emulated/0", FileIdentity.volumeOf("/storage/emulated/0/movies/a.mkv"))
         assertEquals("/storage/1234-abcd", FileIdentity.volumeOf("/storage/1234-abcd/movies/a.mkv"))

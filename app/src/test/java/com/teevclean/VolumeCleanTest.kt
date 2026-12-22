@@ -53,6 +53,33 @@ class VolumeCleanTest {
         assertEquals(found, repository.volumeFiles(drive.root).toSet())
     }
 
+    /** Far enough ahead that folders created by the test count as settled. */
+    private val later = System.currentTimeMillis() + 2 * 24L * 60 * 60 * 1000
+
+    @Test
+    fun `finds outermost empty folders and leaves anything uncertain`() = runBlocking {
+        listOf("Old/a/b", "Mixed/empty", "Movies", "Android/data", "Custom", "Holder/Custom2").forEach { File(drive.root, it).mkdirs() }
+        file("Mixed/film.mkv")
+        file("Hidden/.nomedia")
+        val keep = setOf("Custom", "Holder/Custom2").mapTo(HashSet()) { FileIdentity.ofPath(File(drive.root, it).path) }
+
+        val found = repository.emptyFolders(drive.root, keep, later).map { it.relativeTo(drive.root).path }.toSet()
+
+        assertEquals(setOf("Old", "Mixed/empty"), found)
+        assertEquals("just created", emptyList<File>(), repository.emptyFolders(drive.root, emptySet(), System.currentTimeMillis()))
+    }
+
+    @Test
+    fun `removing an empty folder never deletes a file`() {
+        val empty = File(drive.root, "Old/a/b").apply { mkdirs() }
+        assertTrue(repository.deleteEmptyFolder(File(drive.root, "Old")))
+        assertFalse(empty.exists())
+
+        val arrived = file("Later/sub/new.mkv")
+        assertFalse(repository.deleteEmptyFolder(File(drive.root, "Later")))
+        assertTrue(arrived.exists())
+    }
+
     @Test
     fun `trash is only emptied when asked for`() {
         val trashed = file("Films/.trashed-1735689600-clip.mp4")

@@ -281,6 +281,23 @@ class TeeVViewModelTest {
     }
 
     @Test
+    fun `deleting old items logs it and scans again`() {
+        val items = OldItems(listOf(file), listOf("/storage/emulated/0/Empty"))
+        coEvery { repository.scanOldItems() } returnsMany listOf(items, OldItems())
+        coEvery { repository.deleteOldItems(items) } returns CleanupResult(4096, 2)
+        val vm = viewModel()
+        vm.findOldItems()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(items, vm.oldItems)
+
+        vm.deleteOldItems(items) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(OldItems(), vm.oldItems)
+        verify { repository.recordCleanup(listOf(CleanupKind.OLD_ITEMS), CleanupResult(4096, 2), automatic = false) }
+    }
+
+    @Test
     fun `updating the file filter persists it and rescans`() {
         val vm = viewModel()
         val filter = FileFilter(minSize = 1024, minAgeDays = 7, showInstallers = false)

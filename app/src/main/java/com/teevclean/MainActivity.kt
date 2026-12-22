@@ -554,6 +554,7 @@ fun TeeVCleanApp(
                                 }
                             },
                             onFindLeftovers = { viewModel.currentScreen = Screen.LEFTOVERS },
+                            onFindOldItems = { viewModel.currentScreen = Screen.OLD_ITEMS },
                             onFindDuplicates = { viewModel.currentScreen = Screen.DUPLICATES },
                             onFreeUpSpace = { viewModel.openStorageManager() },
                             onClearAllCaches = onClearAllCaches?.let { clear -> { clear {} } },
@@ -604,6 +605,20 @@ fun TeeVCleanApp(
                             PermissionRationale(
                                 stringResource(R.string.leftovers),
                                 stringResource(R.string.leftovers_needs_access),
+                                onRequestFullAccess,
+                            )
+                        }
+                        Screen.OLD_ITEMS -> if (access.allFiles) {
+                            OldItemsScreen(
+                                items = viewModel.oldItems,
+                                isScanning = viewModel.isScanningOldItems,
+                                onScan = { viewModel.findOldItems() },
+                                onDelete = { selected -> viewModel.deleteOldItems(selected) { result -> cleanupResult = result } },
+                            )
+                        } else {
+                            PermissionRationale(
+                                stringResource(R.string.old_items),
+                                stringResource(R.string.old_items_needs_access),
                                 onRequestFullAccess,
                             )
                         }
@@ -724,6 +739,7 @@ private fun Dashboard(
 private fun CleanupScreen(
     onSweep: () -> Unit,
     onFindLeftovers: () -> Unit,
+    onFindOldItems: () -> Unit,
     onFindDuplicates: () -> Unit,
     onFreeUpSpace: () -> Unit,
     onClearAllCaches: (() -> Unit)?,
@@ -773,6 +789,14 @@ private fun CleanupScreen(
                     stringResource(R.string.leftovers_card_desc),
                     stringResource(R.string.action_scan),
                     onClick = onFindLeftovers,
+                )
+            }
+            item {
+                ActionRow(
+                    stringResource(R.string.old_items),
+                    stringResource(R.string.old_items_card_desc),
+                    stringResource(R.string.action_scan),
+                    onClick = onFindOldItems,
                 )
             }
             item {
@@ -1146,6 +1170,93 @@ private fun LeftoversScreen(
     }
 }
 
+/** Review of old screenshots and recordings, and of empty folders. Nothing is ticked at first. */
+@Composable
+private fun OldItemsScreen(
+    items: OldItems,
+    isScanning: Boolean,
+    onScan: () -> Unit,
+    onDelete: (OldItems) -> Unit,
+) {
+    // Capture Uris and folder paths; the two never look alike.
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { onScan() }
+
+    val chosen = OldItems(items.captures.filter { it.uri in selected }, items.emptyFolders.filter { it in selected })
+    val count = chosen.captures.size + chosen.emptyFolders.size
+    val toggle = { key: String -> selected = if (key in selected) selected - key else selected + key }
+    if (showConfirm && count > 0) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_old_items)) },
+            text = {
+                Column {
+                    if (chosen.captures.isNotEmpty()) {
+                        val size = formatBytes(chosen.captures.sumOf { it.size })
+                        Text(pluralStringResource(R.plurals.confirm_delete_files_desc, chosen.captures.size, chosen.captures.size, size))
+                    }
+                    if (chosen.emptyFolders.isNotEmpty()) {
+                        Text(pluralStringResource(R.plurals.confirm_delete_empty_folders, chosen.emptyFolders.size, chosen.emptyFolders.size))
+                    }
+                }
+            },
+            confirmButton = {
+                TvButton(onClick = {
+                    onDelete(chosen)
+                    selected = emptySet()
+                    showConfirm = false
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TvTextButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = { showConfirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    ScreenScaffold(
+        stringResource(R.string.old_items),
+        stringResource(R.string.old_items_desc),
+        actions = {
+            if (count > 0) {
+                TvButton(onClick = { showConfirm = true }) { Text(stringResource(R.string.delete_selected, count)) }
+            }
+            TvButton(onClick = onScan) { Text(stringResource(R.string.rescan)) }
+        },
+    ) {
+        when {
+            isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
+            items.captures.isEmpty() && items.emptyFolders.isEmpty() ->
+                Text(stringResource(R.string.no_old_items), color = Muted, fontSize = 15.sp)
+            else -> ScreenList(spacing = 10.dp) {
+                if (items.captures.isNotEmpty()) {
+                    val keys = items.captures.map { it.uri }
+                    item(key = "captures") { SelectAllHeader(stringResource(R.string.old_captures), keys, selected) { selected = it } }
+                    items(items.captures, key = { it.uri }) { file ->
+                        SelectableFileRow(file.name, file.path, formatBytes(file.size), file.uri in selected) { toggle(file.uri) }
+                    }
+                }
+                if (items.emptyFolders.isNotEmpty()) {
+                    item(key = "folders") { SelectAllHeader(stringResource(R.string.empty_folders), items.emptyFolders, selected) { selected = it } }
+                    items(items.emptyFolders, key = { it }) { path ->
+                        SelectableFileRow(path.substringAfterLast('/'), path, stringResource(R.string.empty), path in selected) { toggle(path) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A list section's title, with a button that ticks or unticks everything in that section only. */
+@Composable
+private fun SelectAllHeader(title: String, keys: List<String>, selected: Set<String>, onChange: (Set<String>) -> Unit) {
+    val all = selected.containsAll(keys)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        TvTextButton(onClick = { onChange(if (all) selected - keys.toSet() else selected + keys) }) {
+            Text(stringResource(if (all) R.string.clear_selection else R.string.select_all))
+        }
+    }
+}
+
 @Composable
 private fun StorageBreakdownScreen(
     breakdown: StorageBreakdown?,
@@ -1313,6 +1424,7 @@ private fun CleanupKind.labelRes(): Int = when (this) {
     CleanupKind.FILES -> R.string.large_files
     CleanupKind.DUPLICATES -> R.string.duplicates
     CleanupKind.LEFTOVERS -> R.string.leftovers
+    CleanupKind.OLD_ITEMS -> R.string.old_items
 }
 
 /** "Last run: … · Next run: about …" for the Settings card; null while no schedule is set. */

@@ -17,6 +17,7 @@ A modern, privacy-first cleaning assistant for Android TV. TeeVClean is optimize
 - **USB and SD Drives**: On Android 11+ with all-files access, see how full each connected drive is, review its large files, pick its folders for scanning, and sweep its junk. The drive sweep is a separate option that is off until you tick it, because it also empties trash folders other computers left there; installers on drives are never removed automatically. Older versions reach drives through folders granted in the system picker.
 - **Duplicates**: Find files in the folders you grant or, with all-files access, anywhere on the same drive that share an exact size and a matching SHA-256 fingerprint sampled from the start, end and evenly spaced points of each file; each group keeps its newest copy, and the extras go only after you confirm.
 - **App Leftovers**: With all-files access, review folders left behind by uninstalled apps on internal storage and connected drives, then delete the ones you tick. Only folders named after a package, or made by a few well-known apps (RetroArch, PPSSPP, Dolphin, ES-DE), are suggested. Android 11+ hides `Android/data` and `Android/obb` from every app, so leftovers there are only found on older versions.
+- **Old Captures and Empty Folders**: With all-files access, review screenshots and screen recordings over 30 days old, and folders with no files in them, on internal storage and connected drives. Android's standard folders and your custom folders are never suggested.
 - **Storage Breakdown**: See where space goes - apps (preinstalled ones you can open included) and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
 - **Guided App Cache**: Open an app's system info screen, where its storage can be cleared - the only store-legal way to clear another app's cache on modern Android.
 - **Applications**: Sort apps by size and jump straight to an app's system info or uninstall prompt. Preinstalled apps you can open, such as streaming apps that came with the TV, are listed too.
@@ -142,10 +143,10 @@ TeeVClean/
 │       │       ├── values/              # strings.xml, styles.xml
 │       │       └── xml/                 # backup and data-extraction exclusions
 │       └── test/java/com/teevclean/
-│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (31)
-│           ├── TeeVViewModelTest.kt     # view-model behaviour (17)
+│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (32)
+│           ├── TeeVViewModelTest.kt     # view-model behaviour (18)
 │           ├── LeftoversTest.kt         # leftover rules on real folders (4)
-│           ├── VolumeCleanTest.kt       # drive and internal storage sweep on real files (3)
+│           ├── VolumeCleanTest.kt       # drive and internal storage sweep on real files (5)
 │           └── ScreenshotRenderTest.kt  # headless Compose renderer for the Play screenshots
 ├── design/                          # brand SVGs and the visual-system notes
 ├── gradle/wrapper/                   # Gradle wrapper (9.9.3)
@@ -164,8 +165,8 @@ Where things live:
 - **Screens and routing**: every screen is an entry in the `Screen` enum in `TeeVViewModel.kt`,
   and `TeeVCleanApp` in `MainActivity.kt` switches on `viewModel.currentScreen`. The sidebar
   lists Overview, Cleanup, Large Files, Applications and Device Health and pins Settings at the
-  bottom; Storage Breakdown and Clean-up History open from Overview cards, and Duplicates
-  and App Leftovers open from Cleanup. While a sub-screen is open, the menu highlights the item it was opened from.
+  bottom; Storage Breakdown and Clean-up History open from Overview cards, and Duplicates,
+  App Leftovers and Old Captures & Empty Folders open from Cleanup. While a sub-screen is open, the menu highlights the item it was opened from.
 - **Device work**: all file, package and storage reads in `TeeVRepository.kt`, on
   `Dispatchers.IO`. The view model holds state with `mutableStateOf` and forwards user actions.
 - **Scheduled clean-ups**: `CleanupWorker` runs only the unattended-safe categories, records one

@@ -116,6 +116,14 @@ enum class Screen(val labelRes: Int, val icon: ImageVector) {
             PathFillType.EvenOdd,
         ),
     ),
+    OLD_ITEMS(
+        R.string.old_items,
+        menuIcon(
+            "old_items",
+            "M21,19V5c0,-1.1,-0.9,-2,-2,-2H5C3.9,3,3,3.9,3,5v14c0,1.1,0.9,2,2,2h14C20.1,21,21,20.1,21,19zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5L8.5,13.5z",
+            PathFillType.EvenOdd,
+        ),
+    ),
     SETTINGS(
         R.string.settings,
         menuIcon(
@@ -177,6 +185,11 @@ class TeeVViewModel(
     var leftovers by mutableStateOf(emptyList<LeftoverFolder>())
         private set
     var isScanningLeftovers by mutableStateOf(false)
+        private set
+    /** Old captures and empty folders, as of the last scan. */
+    var oldItems by mutableStateOf(OldItems())
+        private set
+    var isScanningOldItems by mutableStateOf(false)
         private set
     var cleanupHistory by mutableStateOf(repository.getCleanupHistory())
         private set
@@ -358,6 +371,29 @@ class TeeVViewModel(
             record(CleanupKind.LEFTOVERS, result)
             invalidateDuplicates()
             findLeftovers()
+            refreshData()
+            onComplete(result)
+        }
+    }
+
+    fun findOldItems() {
+        if (isScanningOldItems) return
+        isScanningOldItems = true
+        viewModelScope.launch {
+            try {
+                attempt { repository.scanOldItems() }?.let { oldItems = it }
+            } finally {
+                isScanningOldItems = false
+            }
+        }
+    }
+
+    fun deleteOldItems(items: OldItems, onComplete: (CleanupResult) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.deleteOldItems(items)
+            record(CleanupKind.OLD_ITEMS, result)
+            invalidateDuplicates()
+            findOldItems()
             refreshData()
             onComplete(result)
         }

@@ -78,6 +78,9 @@ data class AppSummary(
     }
 }
 
+/** Old screenshots and screen recordings, and folders with no files in them, for review. */
+data class OldItems(val captures: List<FileSummary> = emptyList(), val emptyFolders: List<String> = emptyList())
+
 /** A connected USB or SD drive; [path] is its root folder, e.g. `/storage/1234-ABCD`. */
 data class DriveSummary(val name: String, val path: String, val storage: StorageSummary)
 
@@ -224,6 +227,7 @@ enum class CleanupKind {
     FILES,
     DUPLICATES,
     LEFTOVERS,
+    OLD_ITEMS,
 }
 
 /**
@@ -383,6 +387,30 @@ object FileClassifier {
     fun isInstallerRedundant(archiveVersion: Long, installedVersion: Long?): Boolean =
         installedVersion != null && installedVersion >= archiveVersion
 
+    /**
+     * A screenshot or screen recording, going by its name or the folder it is in, that is more
+     * than [OLD_CAPTURE_DAYS] old. An unknown date (0) never counts as old.
+     */
+    fun isOldCapture(name: String, folder: String, modified: Long, now: Long): Boolean {
+        if (name.substringAfterLast('.', "").lowercase() !in CAPTURE_TYPES) return false
+        if (modified <= 0 || modified >= now - TimeUnit.DAYS.toMillis(OLD_CAPTURE_DAYS)) return false
+        fun simplify(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+        return simplify(folder) in CAPTURE_FOLDERS || CAPTURE_NAMES.any { simplify(name).startsWith(it) }
+    }
+
+    /** Folders Android creates at the top of storage and expects to find, even when empty. */
+    fun isStandardFolder(name: String): Boolean = name.lowercase() in STANDARD_FOLDERS
+
+    private val CAPTURE_TYPES = setOf("png", "jpg", "jpeg", "webp", "mp4", "mkv", "webm")
+    private val CAPTURE_NAMES = listOf("screenshot", "screenrecord")
+    private val CAPTURE_FOLDERS =
+        setOf("screenshot", "screenshots", "screenrecord", "screenrecords", "screenrecorder", "screenrecording", "screenrecordings")
+    private val STANDARD_FOLDERS = setOf(
+        "android", "alarms", "audiobooks", "dcim", "documents", "download", "movies", "music",
+        "notifications", "pictures", "podcasts", "recordings", "ringtones", "lost.dir",
+    )
+
+    const val OLD_CAPTURE_DAYS = 30L
     const val STALE_INCOMPLETE_DAYS = 7L
     const val SETTLED_HOURS = 24L
     const val DEEP_REVIEW_MIN_BYTES = 1L * 1024 * 1024
@@ -853,6 +881,88 @@ class TeeVRepository(private val context: Context) {
             }
         }
         CleanupResult(freed, removed, itemsFailed = folders.size - removed)
+    }
+
+    /** Old captures and empty folders on every volume. Only ever removed after review. */
+    suspend fun scanOldItems(): OldItems = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val roots = volumeRoots()
+        val captures = roots.flatMap { volumeFiles(it) }
+            .filter { FileClassifier.isOldCapture(it.name, it.parentFile?.name.orEmpty(), it.lastModified(), now) }
+            .map { summaryOf(it) }
+            .sortedByDescending { it.size }
+        val keep = getCustomFolders().mapNotNullTo(HashSet()) { folderIdentity(it) }
+        OldItems(captures, roots.flatMap { emptyFolders(it, keep, now) }.map { it.path }.sorted())
+    }
+
+    /** Deletes the chosen captures and empty folders. A folder that has gained a file stays. */
+    suspend fun deleteOldItems(items: OldItems): CleanupResult = withContext(Dispatchers.IO) {
+        val files = deleteFiles(items.captures)
+        val folders = items.emptyFolders.count { deleteEmptyFolder(File(it)) }
+        CleanupResult(
+            files.freedBytes,
+            files.itemsRemoved + folders,
+            itemsFailed = files.itemsFailed + items.emptyFolders.size - folders,
+        )
+    }
+
+    private fun folderIdentity(folder: String): String? = try {
+        val uri = folder.toUri()
+        if (uri.scheme == "file") {
+            uri.path?.let { FileIdentity.ofPath(it) }
+        } else {
+            FileIdentity.ofDocument(
+                uri.authority,
+                DocumentsContract.getTreeDocumentId(uri),
+                Environment.getExternalStorageDirectory().path,
+            )
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Folders under [root] holding no files at any depth; for nested ones only the outermost is
+     * returned. Anything uncertain counts as not empty: hidden entries, links, folders that can't
+     * be read or weren't reached, ones changed in the last day, and those in [keep] (identities of
+     * the user's custom folders). Android's standard folders always stay.
+     */
+    internal suspend fun emptyFolders(root: File, keep: Set<String>, now: Long): List<File> {
+        val folders = mutableListOf<File>()
+        val notEmpty = HashSet<File>()
+        val queue = ArrayDeque<File>().apply { add(root) }
+        var visited = 0
+        while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            val entries = if (visited < MAX_VOLUME_NODES) dir.listFiles() else null
+            visited += entries?.size ?: 0
+            if (entries == null || FileIdentity.ofPath(dir.path) in keep || !FileClassifier.hasSettled(dir.lastModified(), now)) {
+                notEmpty += dir
+            }
+            for (entry in entries.orEmpty()) {
+                if (!entry.isDirectory || entry.name.startsWith(".") || (dir == root && isAndroidFolder(entry)) || isSymlink(entry)) {
+                    notEmpty += dir
+                } else {
+                    folders += entry
+                    queue.add(entry)
+                }
+            }
+        }
+        notEmpty += root
+        // Breadth-first order reversed visits children before their parent.
+        for (folder in folders.asReversed()) {
+            if (folder.parentFile == root && FileClassifier.isStandardFolder(folder.name)) notEmpty += folder
+            if (folder in notEmpty) folder.parentFile?.let { notEmpty += it }
+        }
+        return folders.filter { folder -> folder !in notEmpty && folder.parentFile?.let { it in notEmpty } == true }
+    }
+
+    /** Deletes [folder] and the empty folders in it. Never deletes a file: one in the way stops it. */
+    internal fun deleteEmptyFolder(folder: File): Boolean {
+        val entries = folder.listFiles() ?: return false
+        if (entries.any { !it.isDirectory || isSymlink(it) }) return false
+        return entries.all { deleteEmptyFolder(it) } && folder.delete()
     }
 
     /**
