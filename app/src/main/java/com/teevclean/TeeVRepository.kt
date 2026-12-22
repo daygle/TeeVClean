@@ -17,6 +17,8 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.Settings
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.content.edit
@@ -26,6 +28,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,11 +38,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -1268,17 +1274,95 @@ class TeeVRepository(private val context: Context) {
         CleanupResult(freed, removed, itemsFailed = files.size - removed)
     }
 
+    private val duplicateDeletionMutex = Mutex()
+
     /**
-     * Deletes every copy in [group] except the first. The kept copy and each extra are read again
-     * just before, because either may have changed since the scan (deleted elsewhere, drive
-     * unplugged, still downloading); an extra that no longer matches a readable kept copy stays.
+     * Sampling only identifies candidates. Before each confirmed removal, read the kept file
+     * and the extra in full, check that neither changed and that both handles still refer to
+     * the inspected files. Never delete on uncertainty and never batch pre-verified deletions.
      */
     suspend fun deleteDuplicateExtras(group: DuplicateGroup): CleanupResult = withContext(Dispatchers.IO) {
-        val extras = group.files.drop(1)
-        val kept = group.files.firstOrNull()?.let { fileFingerprint(it) }
-            ?: return@withContext CleanupResult(0, 0, itemsFailed = extras.size)
-        val result = deleteFiles(extras.filter { fileFingerprint(it) == kept })
-        result.copy(itemsFailed = extras.size - result.itemsRemoved)
+        duplicateDeletionMutex.withLock {
+            val extras = group.files.drop(1)
+            val kept = group.files.firstOrNull()
+                ?: return@withLock CleanupResult(0, 0, itemsFailed = extras.size)
+            var freed = 0L
+            var removed = 0
+            for (extra in extras) {
+                currentCoroutineContext().ensureActive()
+                if (kept.size == group.sizeEach && extra.size == group.sizeEach &&
+                    verifyAndDeleteExtra(kept, extra)
+                ) {
+                    freed += extra.size
+                    removed++
+                }
+            }
+            CleanupResult(freed, removed, itemsFailed = extras.size - removed)
+        }
+    }
+
+    private data class DuplicateFileStamp(
+        val device: Long,
+        val inode: Long,
+        val size: Long,
+        val modifiedSeconds: Long,
+        val modifiedNanos: Long,
+        val changedSeconds: Long,
+        val changedNanos: Long,
+    ) {
+        fun sameFile(other: DuplicateFileStamp): Boolean = device == other.device && inode == other.inode
+    }
+
+    private fun duplicateFileStamp(fd: FileDescriptor): DuplicateFileStamp? {
+        val stat = Os.fstat(fd)
+        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink == 0L || stat.st_ino == 0L) return null
+        return DuplicateFileStamp(
+            stat.st_dev, stat.st_ino, stat.st_size,
+            stat.st_mtime, if (Build.VERSION.SDK_INT >= 27) stat.st_mtim.tv_nsec else 0L,
+            stat.st_ctime, if (Build.VERSION.SDK_INT >= 27) stat.st_ctim.tv_nsec else 0L,
+        )
+    }
+
+    private fun openDuplicate(file: FileSummary): ParcelFileDescriptor? =
+        context.contentResolver.openFileDescriptor(file.uri.toUri(), "r")
+
+    private fun currentDuplicateStamp(file: FileSummary): DuplicateFileStamp? =
+        openDuplicate(file)?.use { duplicateFileStamp(it.fileDescriptor) }
+
+    private suspend fun verifyAndDeleteExtra(kept: FileSummary, extra: FileSummary): Boolean {
+        if (kept.uri == extra.uri || kept.size != extra.size) return false
+        val coroutine = currentCoroutineContext()
+        return try {
+            val keptDescriptor = openDuplicate(kept) ?: return false
+            ParcelFileDescriptor.AutoCloseInputStream(keptDescriptor).use { keptStream ->
+                val extraDescriptor = openDuplicate(extra) ?: return false
+                ParcelFileDescriptor.AutoCloseInputStream(extraDescriptor).use { extraStream ->
+                    val keptBefore = duplicateFileStamp(keptStream.fd) ?: return false
+                    val extraBefore = duplicateFileStamp(extraStream.fd) ?: return false
+                    if (keptBefore.sameFile(extraBefore) || keptBefore.size != kept.size ||
+                        extraBefore.size != extra.size
+                    ) return false
+                    val equal = DuplicateContent.equal(keptStream.channel, extraStream.channel, kept.size) {
+                        coroutine.ensureActive()
+                    }
+                    if (!equal) return false
+                    // Reopen both URIs to detect replacement, unlink or a stale provider handle.
+                    // Check the original descriptors again as well; metadata is best effort
+                    // (there is no atomic compare-and-delete operation in SAF).
+                    if (currentDuplicateStamp(kept) != keptBefore ||
+                        currentDuplicateStamp(extra) != extraBefore ||
+                        duplicateFileStamp(keptStream.fd) != keptBefore ||
+                        duplicateFileStamp(extraStream.fd) != extraBefore
+                    ) return false
+                    coroutine.ensureActive()
+                    deleteFile(extra.uri)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**

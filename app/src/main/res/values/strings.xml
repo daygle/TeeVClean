@@ -279,8 +279,8 @@
 
     <string name="confirm_delete_dupes">Delete Duplicate Copies?</string>
     <plurals name="confirm_delete_dupes_desc">
-        <item quantity="one">%1$d copy will be removed, keeping 1. Frees %2$s.</item>
-        <item quantity="other">%1$d copies will be removed, keeping 1. Frees %2$s.</item>
+        <item quantity="one">Check %1$d extra copy in full before deleting. Frees up to %2$s.</item>
+        <item quantity="other">Check %1$d extra copies in full before deleting. Frees up to %2$s.</item>
     </plurals>
 
     <string name="filter_settings">File Filter Settings</string>
