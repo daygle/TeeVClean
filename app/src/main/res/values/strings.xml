@@ -92,7 +92,12 @@
     <string name="cancel">Cancel</string>
 
     <string name="schedule_clean_sweep">Junk Files (Custom Folders)</string>
-    <string name="schedule_clean_device_sweep">Junk Files (All Storage)</string>
+    <string name="schedule_clean_device_sweep">Junk Files (Internal Storage)</string>
+    <string name="schedule_clean_drive_sweep">Junk Files (USB/SD Drives)</string>
+    <string name="drive_sweep_hint">The USB/SD option also empties trash folders left there by other computers.</string>
+    <string name="internal_storage">Internal Storage</string>
+    <string name="folder_browser_volumes">Internal storage and connected drives</string>
+    <string name="drive_free">%1$s Free</string>
     <string name="schedule_clean_installed_apks">Installers (Already Installed)</string>
     <string name="schedule_clean_trash">Trash</string>
 
@@ -115,7 +120,7 @@
     <string name="settings_storage_access">Folder Access</string>
     <string name="settings_storage_access_desc">Required to scan custom folders for large and duplicate files.</string>
     <string name="settings_all_files_access">All Files Access</string>
-    <string name="settings_all_files_access_desc">Required to sweep junk and trash across all storage, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
+    <string name="settings_all_files_access_desc">Required to sweep junk and trash across internal storage and USB or SD drives, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
     <string name="settings_scanned_folders">Custom Folders</string>
     <string name="settings_scanned_folders_desc">Folders added for downloads, media and duplicate scanning. Add the folders you want scanned here.</string>
     <string name="settings_no_folders">No custom folders added yet.</string>

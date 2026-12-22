@@ -44,6 +44,7 @@ class TeeVViewModelTest {
         coEvery { repository.loadApps() } returns listOf(app)
         coEvery { repository.scanLargeFiles() } returns listOf(file)
         coEvery { repository.unreachableFolders(any()) } returns emptySet()
+        coEvery { repository.removableDrives() } returns emptyList()
         every { repository.readAccess() } returns AccessState()
     }
 
@@ -230,6 +231,22 @@ class TeeVViewModelTest {
         verify(timeout = 5_000) {
             repository.recordCleanup(listOf(CleanupKind.APP_CACHES), CleanupResult(0, 0), automatic = false)
         }
+    }
+
+    @Test
+    fun `connecting a drive shows it and drops old duplicate groups`() {
+        coEvery { repository.scanDuplicates() } returns listOf(DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096))
+        val vm = viewModel()
+        vm.findDuplicates()
+        testDispatcher.scheduler.advanceUntilIdle()
+        val drive = DriveSummary("USB Drive", "/storage/1234-ABCD", StorageSummary(used = 1, total = 2))
+        coEvery { repository.removableDrives() } returns listOf(drive)
+
+        vm.onDrivesChanged()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf(drive), vm.drives)
+        assertTrue(vm.duplicateGroups.isEmpty())
     }
 
     @Test

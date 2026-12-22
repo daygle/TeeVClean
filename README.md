@@ -13,7 +13,8 @@ A modern, privacy-first cleaning assistant for Android TV. TeeVClean is optimize
 - **Storage Health Dashboard**: Used, free and total space at a glance, refreshed whenever the app returns to the foreground and after every clean-up.
 - **Cleanup**: Clear TeeVClean's own cache (internal, external, and code cache) in one pass, with a clear report of how much space was freed.
 - **Junk Sweep**: Remove leftover temp, log, and thumbnail files plus empty folders from the folders you grant.
-- **Large File Review**: Review oversized, stale and installer files (including APKs of apps already installed) from the folders you grant and the top of Downloads, Movies and Pictures, then delete the ones you select after a single confirmation.
+- **Large File Review**: Review oversized, stale and installer files (including APKs of apps already installed) from the folders you grant and the top level, Downloads, Movies and Pictures folders of internal storage and connected USB or SD drives, then delete the ones you select after a single confirmation.
+- **USB and SD Drives**: On Android 11+ with all-files access, see how full each connected drive is, review its large files, pick its folders for scanning, and sweep its junk. The drive sweep is a separate option that is off until you tick it, because it also empties trash folders other computers left there; installers on drives are never removed automatically. Older versions reach drives through folders granted in the system picker.
 - **Duplicates**: Find files in the folders you grant that share an exact size and a matching SHA-256 fingerprint sampled from the start, end and evenly spaced points of each file; each group keeps its newest copy, and the extras go only after you confirm.
 - **Storage Breakdown**: See where space goes - apps (preinstalled ones you can open included) and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
 - **Guided App Cache**: Open an app's system info screen, where its storage can be cleared - the only store-legal way to clear another app's cache on modern Android.
@@ -137,7 +138,8 @@ TeeVClean/
 │       │       └── xml/                 # backup and data-extraction exclusions
 │       └── test/java/com/teevclean/
 │           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (28)
-│           ├── TeeVViewModelTest.kt     # view-model behaviour (14)
+│           ├── TeeVViewModelTest.kt     # view-model behaviour (15)
+│           ├── VolumeCleanTest.kt       # drive and internal storage sweep on real files (2)
 │           └── ScreenshotRenderTest.kt  # headless Compose renderer for the Play screenshots
 ├── design/                          # brand SVGs and the visual-system notes
 ├── gradle/wrapper/                   # Gradle wrapper (9.9.3)

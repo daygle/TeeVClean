@@ -156,6 +156,9 @@ class TeeVViewModel(
     /** Time of day scheduled clean-ups start, in minutes after midnight. */
     var scheduleMinuteOfDay by mutableIntStateOf(repository.getScheduleMinuteOfDay())
         private set
+    /** Connected USB and SD drives. */
+    var drives by mutableStateOf(emptyList<DriveSummary>())
+        private set
     var isRefreshing by mutableStateOf(false)
         private set
     var duplicateGroups by mutableStateOf(emptyList<DuplicateGroup>())
@@ -209,6 +212,7 @@ class TeeVViewModel(
                 val appsDeferred = async { attempt { repository.loadApps() } }
                 val filesDeferred = async { attempt { repository.scanLargeFiles() } }
 
+                attempt { repository.removableDrives() }?.let { drives = it }
                 storageDeferred.await()?.let { storageSummary = it }
                 appsDeferred.await()?.let { apps = it }
                 filesDeferred.await()?.let { largeFiles = it }
@@ -225,6 +229,13 @@ class TeeVViewModel(
                 if (refreshJob === coroutineContext[Job]) isRefreshing = false
             }
         }
+    }
+
+    /** A drive was plugged in or removed: rescans, and drops results that may point at it. */
+    fun onDrivesChanged() {
+        invalidateDuplicates()
+        storageBreakdown?.let { loadBreakdown() }
+        refreshData()
     }
 
     fun loadBreakdown() {

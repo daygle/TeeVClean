@@ -77,6 +77,7 @@ class ScreenshotRenderTest {
         // for a user who enabled it) instead of the onboarding card.
         every { repository.readAccess() } returns AccessState(usage = true, allFiles = true, folders = true)
         coEvery { repository.unreachableFolders(any()) } returns emptySet()
+        coEvery { repository.removableDrives() } returns emptyList()
         coEvery { repository.readStorage() } returns
             StorageSummary(used = 26_400_000_000L, total = 34_359_738_368L)
         coEvery { repository.getNextScheduledRun(any()) } returns null

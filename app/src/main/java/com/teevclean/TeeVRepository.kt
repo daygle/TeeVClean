@@ -76,6 +76,9 @@ data class AppSummary(
     }
 }
 
+/** A connected USB or SD drive; [path] is its root folder, e.g. `/storage/1234-ABCD`. */
+data class DriveSummary(val name: String, val path: String, val storage: StorageSummary)
+
 /** The special access TeeVClean has been granted, read together so the UI can observe it. */
 data class AccessState(
     /** Usage access: last-used dates and per-app storage figures. */
@@ -175,8 +178,13 @@ data class ScheduleOptions(
     val appCaches: Boolean = false,
     /** Temp/log sweep of the folders added in Settings. */
     val sweepFolders: Boolean = false,
-    /** The same sweep across all shared device storage (needs all-files access). */
+    /** The same sweep across the TV's internal shared storage (needs all-files access). */
     val sweepDevice: Boolean = false,
+    /**
+     * The same sweep across connected USB and SD drives. Its own choice, never implied by
+     * [sweepDevice]: drives are shared with other computers, whose trash folders it empties.
+     */
+    val sweepDrives: Boolean = false,
     /** Installers for apps already installed at the same or a newer version. */
     val installedApks: Boolean = false,
     /** Media waiting in Android's trash (Android 11+, needs all-files access). */
@@ -190,6 +198,8 @@ data class StorageBreakdown(
     val appsBytes: Long,
     val appCacheBytes: Long,
     val appDataKnown: Boolean,
+    /** Connected USB and SD drives, separate from the internal figures above. */
+    val drives: List<DriveSummary> = emptyList(),
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
     val systemAndOtherBytes: Long get() = (usedBytes - appsBytes).coerceAtLeast(0)
@@ -204,6 +214,7 @@ enum class CleanupKind {
     APP_CACHES,
     SWEEP_FOLDERS,
     SWEEP_DEVICE,
+    SWEEP_DRIVES,
     INSTALLERS,
     TRASH,
     FILES,
@@ -517,6 +528,32 @@ class TeeVRepository(private val context: Context) {
         return stat.totalBytes to stat.availableBytes
     }
 
+    /**
+     * Connected USB and SD drives TeeVClean can clean. Android 11+ only: all-files access covers
+     * them there, while older versions allow direct writes to internal storage alone. Read-only
+     * drives are left out, as nothing on them could be deleted.
+     */
+    suspend fun removableDrives(): List<DriveSummary> = withContext(Dispatchers.IO) { connectedDrives() }
+
+    private fun connectedDrives(): List<DriveSummary> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !hasFullStorageAccess()) return emptyList()
+        val volumes = context.getSystemService(StorageManager::class.java)?.storageVolumes.orEmpty()
+        return volumes.mapNotNull { volume ->
+            val root = volume.directory
+            if (volume.isPrimary || volume.state != Environment.MEDIA_MOUNTED || root == null || !root.canRead()) {
+                return@mapNotNull null
+            }
+            try {
+                val stat = StatFs(root.path)
+                val used = (stat.totalBytes - stat.availableBytes).coerceAtLeast(0L)
+                DriveSummary(volume.getDescription(context), root.path, StorageSummary(used, stat.totalBytes))
+            } catch (_: IllegalArgumentException) {
+                // Unplugged since it was listed.
+                null
+            }
+        }
+    }
+
     suspend fun readStorage(): StorageSummary = withContext(Dispatchers.IO) {
         val (total, free) = dataPartitionSpace()
         StorageSummary((total - free).coerceIn(0L, total), total)
@@ -571,7 +608,7 @@ class TeeVRepository(private val context: Context) {
     suspend fun storageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
         val (total, free) = dataPartitionSpace()
         val statsManager = storageStatsManager()
-            ?: return@withContext StorageBreakdown(total, free, 0L, 0L, false)
+            ?: return@withContext StorageBreakdown(total, free, 0L, 0L, false, connectedDrives())
 
         val apps = listedApps()
         val perApp = coroutineScope {
@@ -585,6 +622,7 @@ class TeeVRepository(private val context: Context) {
             appCacheBytes = perApp.sumOf { it.cache },
             // Every query fails without usage access; report that instead of a misleading 0 B.
             appDataKnown = perApp.isNotEmpty() || apps.isEmpty(),
+            drives = connectedDrives(),
         )
     }
 
@@ -680,9 +718,9 @@ class TeeVRepository(private val context: Context) {
     /**
      * Files directly inside the public storage roots, read directly (works where the app has
      * legacy or all-files access), plus every file in the folders granted through the Storage
-     * Access Framework.
+     * Access Framework. [includeDrives] adds the same places on connected USB and SD drives.
      */
-    private fun scannableFiles(): List<FileSummary> {
+    private fun scannableFiles(includeDrives: Boolean): List<FileSummary> {
         // Every listed file is offered for deletion, so the shared-storage roots are only walked
         // when the app can really delete there: all-files access, or the legacy read+write pair.
         // With read access alone they used to be listed and their deletion silently failed.
@@ -692,6 +730,14 @@ class TeeVRepository(private val context: Context) {
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES))
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES))
                 add(Environment.getExternalStorageDirectory())
+                if (includeDrives) {
+                    connectedDrives().map { File(it.path) }.forEach { drive ->
+                        add(File(drive, Environment.DIRECTORY_DOWNLOADS))
+                        add(File(drive, Environment.DIRECTORY_MOVIES))
+                        add(File(drive, Environment.DIRECTORY_PICTURES))
+                        add(drive)
+                    }
+                }
             }
         } else {
             emptyList()
@@ -714,7 +760,7 @@ class TeeVRepository(private val context: Context) {
         val filter = getFileFilter()
         val now = System.currentTimeMillis()
 
-        scannableFiles()
+        scannableFiles(includeDrives = true)
             .mapNotNull { file ->
                 // APKs are checked against installed apps even when the filter wouldn't list them,
                 // so a redundant installer always shows up under "Already installed".
@@ -890,6 +936,8 @@ class TeeVRepository(private val context: Context) {
                     break
                 }
                 val isDir = child.isDirectory
+                // Other apps' folders on a whole drive or internal storage: they look empty but are in use.
+                if (isDir && dir == root && isStorageRoot(root) && isAndroidFolder(child)) continue
                 // A linked folder can lead outside the chosen one (or loop), so it is left out.
                 if (isDir && isSymlink(child)) continue
                 entries.add(
@@ -1131,8 +1179,14 @@ class TeeVRepository(private val context: Context) {
         CleanupResult(freed, removed)
     }
 
+    private fun isAndroidFolder(file: File): Boolean = file.name.equals("Android", ignoreCase = true)
+
+    /** Whether [file] is the top of internal storage or of a USB or SD drive (`/storage/<id>`). */
+    private fun isStorageRoot(file: File): Boolean =
+        file == Environment.getExternalStorageDirectory() || file.parent == "/storage"
+
     /**
-     * Walks shared device storage directly (needs all-files access) and removes the sweep's junk
+     * Walks internal shared storage directly (needs all-files access) and removes the sweep's junk
      * ([sweep]) and media waiting in Android's trash ([trash]). `Android/` (other apps' private
      * folders) is skipped, junk files touched in the last day are left alone so a running
      * download survives, and no folder is removed for being empty: apps expect their folders on
@@ -1140,11 +1194,23 @@ class TeeVRepository(private val context: Context) {
      */
     suspend fun cleanDeviceStorage(sweep: Boolean, trash: Boolean): CleanupResult = withContext(Dispatchers.IO) {
         if (!hasFullStorageAccess() || (!sweep && !trash)) return@withContext CleanupResult(0, 0)
-        val root = Environment.getExternalStorageDirectory()
+        cleanVolume(Environment.getExternalStorageDirectory(), sweep, trash)
+    }
+
+    /**
+     * The same clean-up on every connected USB and SD drive, or null when none is connected.
+     */
+    suspend fun cleanDrives(trash: Boolean): CleanupResult? = withContext(Dispatchers.IO) {
+        val results = connectedDrives().map { cleanVolume(File(it.path), sweep = true, trash = trash) }
+        if (results.isEmpty()) null else CleanupResult(results.sumOf { it.freedBytes }, results.sumOf { it.itemsRemoved })
+    }
+
+    /** Cleans one storage volume from its [root] down; see [cleanDeviceStorage] for the rules. */
+    internal fun cleanVolume(root: File, sweep: Boolean, trash: Boolean): CleanupResult {
         val rootPath = try {
             root.canonicalPath
         } catch (_: Exception) {
-            return@withContext CleanupResult(0, 0)
+            return CleanupResult(0, 0)
         }
         val now = System.currentTimeMillis()
         var freed = 0L
@@ -1154,7 +1220,7 @@ class TeeVRepository(private val context: Context) {
         val stack = ArrayDeque<File>().apply { add(root) }
         while (stack.isNotEmpty() && visited < MAX_DEVICE_NODES) {
             val dir = stack.removeLast()
-            // Canonical paths keep symlinks from looping or leading outside shared storage.
+            // Canonical paths keep symlinks from looping or leading outside the volume.
             val dirPath = try {
                 dir.canonicalPath
             } catch (_: Exception) {
@@ -1166,7 +1232,7 @@ class TeeVRepository(private val context: Context) {
                 if (++visited >= MAX_DEVICE_NODES) break
                 if (entry.isDirectory) {
                     when {
-                        dir == root && entry.name.equals("Android", ignoreCase = true) -> Unit
+                        dir == root && isAndroidFolder(entry) -> Unit
                         sweep && FileClassifier.isJunkFolder(entry.name) -> {
                             val size = treeSize(entry)
                             if (deleteTree(entry)) {
@@ -1190,15 +1256,16 @@ class TeeVRepository(private val context: Context) {
                 }
             }
         }
-        CleanupResult(freed, removed)
+        return CleanupResult(freed, removed)
     }
 
     /**
      * Deletes APK installers whose app is already installed at the same or a newer version,
-     * from the same places the Files screen scans.
+     * from the places the Files screen scans except USB and SD drives: installers there are often
+     * kept for other devices, so they are only offered for review.
      */
     suspend fun removeInstalledApks(): CleanupResult = withContext(Dispatchers.IO) {
-        val redundant = scannableFiles().filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
+        val redundant = scannableFiles(includeDrives = false).filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
         deleteFiles(redundant)
     }
 
@@ -1218,6 +1285,13 @@ class TeeVRepository(private val context: Context) {
             results += cleanDeviceStorage(sweep = options.sweepDevice, trash = options.trash)
             if (options.sweepDevice) kinds += CleanupKind.SWEEP_DEVICE
             if (options.trash) kinds += CleanupKind.TRASH
+        }
+        if (options.sweepDrives) {
+            // Only logged when a drive was there to clean.
+            cleanDrives(trash = options.trash)?.let {
+                results += it
+                kinds += CleanupKind.SWEEP_DRIVES
+            }
         }
         if (options.installedApks) {
             results += removeInstalledApks()
@@ -1291,6 +1365,7 @@ class TeeVRepository(private val context: Context) {
     fun getScheduleOptions(): ScheduleOptions = ScheduleOptions(
         sweepFolders = prefs.getBoolean(KEY_INCLUDE_SWEEP, false),
         sweepDevice = prefs.getBoolean(KEY_INCLUDE_DEVICE_SWEEP, false),
+        sweepDrives = prefs.getBoolean(KEY_INCLUDE_DRIVE_SWEEP, false),
         installedApks = prefs.getBoolean(KEY_INCLUDE_INSTALLED_APKS, false),
         trash = prefs.getBoolean(KEY_INCLUDE_TRASH, false),
     )
@@ -1312,6 +1387,7 @@ class TeeVRepository(private val context: Context) {
             putString(KEY_FREQUENCY, frequency.name)
             putBoolean(KEY_INCLUDE_SWEEP, options.sweepFolders)
             putBoolean(KEY_INCLUDE_DEVICE_SWEEP, options.sweepDevice)
+            putBoolean(KEY_INCLUDE_DRIVE_SWEEP, options.sweepDrives)
             putBoolean(KEY_INCLUDE_INSTALLED_APKS, options.installedApks)
             putBoolean(KEY_INCLUDE_TRASH, options.trash)
             putInt(KEY_SCHEDULE_MINUTE_OF_DAY, minuteOfDay)
@@ -1362,6 +1438,7 @@ class TeeVRepository(private val context: Context) {
                 workDataOf(
                     INCLUDE_SWEEP to options.sweepFolders,
                     INCLUDE_DEVICE_SWEEP to options.sweepDevice,
+                    INCLUDE_DRIVE_SWEEP to options.sweepDrives,
                     INCLUDE_INSTALLED_APKS to options.installedApks,
                     INCLUDE_TRASH to options.trash,
                 ),
@@ -1446,6 +1523,7 @@ class TeeVRepository(private val context: Context) {
         const val CLEANUP_WORK = "weekly-cache-cleanup"
         const val INCLUDE_SWEEP = "include_sweep"
         const val INCLUDE_DEVICE_SWEEP = "include_device_sweep"
+        const val INCLUDE_DRIVE_SWEEP = "include_drive_sweep"
         const val INCLUDE_INSTALLED_APKS = "include_installed_apks"
         const val INCLUDE_TRASH = "include_trash"
         private const val MAX_SCAN_NODES = 5000
@@ -1460,6 +1538,7 @@ class TeeVRepository(private val context: Context) {
         private const val KEY_FREQUENCY = "cleanup_frequency"
         private const val KEY_INCLUDE_SWEEP = "cleanup_include_sweep"
         private const val KEY_INCLUDE_DEVICE_SWEEP = "cleanup_include_device_sweep"
+        private const val KEY_INCLUDE_DRIVE_SWEEP = "cleanup_include_drive_sweep"
         private const val KEY_INCLUDE_INSTALLED_APKS = "cleanup_include_installed_apks"
         private const val KEY_INCLUDE_TRASH = "cleanup_include_trash"
         private const val KEY_LAST_RUN = "cleanup_last_run"

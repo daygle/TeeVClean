@@ -1,8 +1,10 @@
 package com.teevclean
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -366,6 +369,21 @@ fun TeeVCleanApp(
         }
     }
 
+    // Drives come and go while the app is open, without it being resumed.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = viewModel.onDrivesChanged()
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+            addDataScheme("file")
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
     BackHandler {
         if (focusWasInContent.value) {
             // Back from the content returns to the menu first, like D-pad Left.
@@ -386,6 +404,7 @@ fun TeeVCleanApp(
     val access = viewModel.access
     if (showCleanup) {
         ReviewCleanupDialog(
+            hasDrives = viewModel.drives.isNotEmpty(),
             hasFolders = viewModel.customFolders.isNotEmpty(),
             hasStorageAccess = access.allFiles,
             onDismiss = { showCleanup = false },
@@ -426,6 +445,7 @@ fun TeeVCleanApp(
     }
     if (viewModel.folderBrowserOpen) {
         FolderBrowserDialog(
+            drives = viewModel.drives,
             onDismiss = { viewModel.folderBrowserOpen = false },
             onPick = { folder ->
                 viewModel.folderBrowserOpen = false
@@ -1032,7 +1052,18 @@ private fun StorageBreakdownScreen(
         if (isLoading || breakdown == null) {
             Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
         } else {
-            BreakdownCard(breakdown)
+            ScreenList(spacing = 14.dp) {
+                item { BreakdownCard(breakdown) }
+                items(breakdown.drives, key = { it.path }) { drive ->
+                    val low = drive.storage.fraction > LOW_SPACE_FRACTION
+                    ResultRow(
+                        drive.name,
+                        stringResource(R.string.used_of_total, formatBytes(drive.storage.used), formatBytes(drive.storage.total)),
+                        stringResource(R.string.drive_free, formatBytes(drive.storage.free)),
+                        safe = !low,
+                    )
+                }
+            }
         }
     }
 }
@@ -1166,6 +1197,7 @@ private fun CleanupKind.labelRes(): Int = when (this) {
     CleanupKind.APP_CACHES -> R.string.all_app_caches
     CleanupKind.SWEEP_FOLDERS -> R.string.schedule_clean_sweep
     CleanupKind.SWEEP_DEVICE -> R.string.schedule_clean_device_sweep
+    CleanupKind.SWEEP_DRIVES -> R.string.schedule_clean_drive_sweep
     CleanupKind.INSTALLERS -> R.string.schedule_clean_installed_apks
     CleanupKind.TRASH -> R.string.schedule_clean_trash
     CleanupKind.FILES -> R.string.large_files
@@ -1280,6 +1312,7 @@ private fun ScheduleDialog(
  */
 @Composable
 private fun ReviewCleanupDialog(
+    hasDrives: Boolean,
     hasFolders: Boolean,
     hasStorageAccess: Boolean,
     onDismiss: () -> Unit,
@@ -1294,6 +1327,7 @@ private fun ReviewCleanupDialog(
                 // Only pre-ticked once there are folders to sweep, so the default Clean Now
                 // doesn't detour into adding one.
                 sweepFolders = hasFolders,
+                // USB and SD drives stay unticked: they may be shared with other computers.
                 sweepDevice = true,
                 installedApks = true,
                 trash = TRASH_SUPPORTED,
@@ -1311,7 +1345,7 @@ private fun ReviewCleanupDialog(
         title = { Text(stringResource(R.string.review_cleanup)) },
         text = {
             Column(Modifier.verticalScroll(scrollState)) {
-                CleanupOptionsList(selected, hasFolders, hasStorageAccess, showAppCaches = true, allAvailable = true) { selected = it }
+                CleanupOptionsList(selected, hasFolders, hasStorageAccess, showAppCaches = true, allAvailable = true, showDrives = hasDrives) { selected = it }
                 Spacer(Modifier.height(20.dp))
                 Text(stringResource(R.string.review_footer), color = Muted, fontSize = 13.sp)
             }
@@ -1320,7 +1354,7 @@ private fun ReviewCleanupDialog(
             TvButton(
                 modifier = revealBottom,
                 onClick = {
-                    val needsStorage = selected.sweepDevice || selected.trash || selected.appCaches ||
+                    val needsStorage = selected.sweepDevice || selected.sweepDrives || selected.trash || selected.appCaches ||
                         (selected.installedApks && !hasFolders)
                     if (needsStorage && !hasStorageAccess) {
                         onDismiss()
@@ -1344,6 +1378,8 @@ private fun CleanupOptionsList(
     hasStorageAccess: Boolean,
     showAppCaches: Boolean = false,
     allAvailable: Boolean = false,
+    /** The schedule always offers drives, since one may simply be unplugged right now. */
+    showDrives: Boolean = DRIVES_SUPPORTED,
     onChange: (ScheduleOptions) -> Unit,
 ) {
     val av = allAvailable || hasStorageAccess
@@ -1363,6 +1399,11 @@ private fun CleanupOptionsList(
         ScheduleToggle(stringResource(R.string.schedule_clean_device_sweep), selected.sweepDevice, available = av) {
             onChange(selected.copy(sweepDevice = !selected.sweepDevice))
         }
+        if (showDrives) {
+            ScheduleToggle(stringResource(R.string.schedule_clean_drive_sweep), selected.sweepDrives, available = av) {
+                onChange(selected.copy(sweepDrives = !selected.sweepDrives))
+            }
+        }
         ScheduleToggle(stringResource(R.string.schedule_clean_installed_apks), selected.installedApks, available = avInstallers) {
             onChange(selected.copy(installedApks = !selected.installedApks))
         }
@@ -1371,6 +1412,10 @@ private fun CleanupOptionsList(
                 onChange(selected.copy(trash = !selected.trash))
             }
         }
+    }
+    if (showDrives) {
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.drive_sweep_hint), color = Muted, fontSize = 13.sp)
     }
     if (!allAvailable && (!hasStorageAccess || (showAppCaches && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R))) {
         Spacer(Modifier.height(8.dp))
@@ -1381,49 +1426,63 @@ private fun CleanupOptionsList(
 /** Android's trash only exists from Android 11. */
 private val TRASH_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
+/** TeeVClean can only write to USB and SD drives directly from Android 11. */
+private val DRIVES_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
 /** These options with the ones that can't run here turned off. */
 private fun ScheduleOptions.availableOnly(hasFolders: Boolean, hasStorageAccess: Boolean, hasAppCaches: Boolean = false) = ScheduleOptions(
     appCaches = appCaches && hasStorageAccess && hasAppCaches,
     sweepFolders = sweepFolders && hasFolders,
     sweepDevice = sweepDevice && hasStorageAccess,
+    sweepDrives = sweepDrives && hasStorageAccess && DRIVES_SUPPORTED,
     installedApks = installedApks && (hasStorageAccess || hasFolders),
     trash = trash && hasStorageAccess && TRASH_SUPPORTED,
 )
 
 /**
- * Folder picker over shared storage for TVs without the system one; needs all-files access.
+ * Folder picker over shared storage and connected [drives] for TVs without the system one; needs all-files access.
  * Hidden folders and Android/ (other apps' private data) are left out. Focus moves to the first
  * row whenever the folder changes, since the focused row disappears with the old listing.
  */
 @Composable
-private fun FolderBrowserDialog(onDismiss: () -> Unit, onPick: (File) -> Unit) {
-    val root = remember { Environment.getExternalStorageDirectory() }
-    var current by remember { mutableStateOf(root) }
-    val folders = remember(current) {
-        current.listFiles().orEmpty()
-            .filter { it.isDirectory && !it.name.startsWith(".") && !(current == root && it.name.equals("Android", ignoreCase = true)) }
+private fun FolderBrowserDialog(drives: List<DriveSummary>, onDismiss: () -> Unit, onPick: (File) -> Unit) {
+    val internalRoot = remember { Environment.getExternalStorageDirectory() }
+    val internalName = stringResource(R.string.internal_storage)
+    val volumes = listOf(internalRoot to internalName) + drives.map { File(it.path) to it.name }
+    val roots = volumes.map { it.first }
+    // Null is the list of volumes, which only exists while a drive is connected.
+    var chosen by remember { mutableStateOf(if (drives.isEmpty()) internalRoot else null) }
+    // Back to the start when the drive being browsed is unplugged.
+    val current = chosen?.takeIf { folder -> roots.any { folder.startsWith(it) } }
+        ?: internalRoot.takeIf { drives.isEmpty() }
+    val folders = remember(current, drives) {
+        current?.listFiles().orEmpty()
+            .filter { it.isDirectory && !it.name.startsWith(".") && !(current in roots && it.name.equals("Android", ignoreCase = true)) }
             .sortedBy { it.name.lowercase() }
+            .map { it to it.name }
+            .takeIf { current != null } ?: volumes
     }
-    val canGoUp = current != root
+    val canGoUp = current != null && (current !in roots || drives.isNotEmpty())
     val firstFocus = key(current) { rememberInitialFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.folder_browser_title)) },
         text = {
             Column {
-                Text(folderDisplayName(Uri.fromFile(current).toString()), color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val location = current?.let { folderDisplayName(Uri.fromFile(it).toString()) } ?: stringResource(R.string.folder_browser_volumes)
+                Text(location, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (canGoUp) {
                         item(key = "up") {
                             FolderRow("‹  " + stringResource(R.string.folder_browser_up), Modifier.focusRequester(firstFocus)) {
-                                current = current.parentFile ?: root
+                                chosen = if (current in roots) null else current.parentFile
                             }
                         }
                     }
-                    items(folders, key = { it.path }) { folder ->
-                        val modifier = if (!canGoUp && folder == folders.first()) Modifier.focusRequester(firstFocus) else Modifier
-                        FolderRow(folder.name, modifier) { current = folder }
+                    items(folders, key = { (folder, _) -> folder.path }) { (folder, name) ->
+                        val modifier = if (!canGoUp && folder == folders.first().first) Modifier.focusRequester(firstFocus) else Modifier
+                        FolderRow(name, modifier) { chosen = folder }
                     }
                     if (folders.isEmpty()) {
                         item(key = "empty") { Text(stringResource(R.string.folder_browser_empty), color = Muted, fontSize = 14.sp) }
@@ -1432,9 +1491,12 @@ private fun FolderBrowserDialog(onDismiss: () -> Unit, onPick: (File) -> Unit) {
             }
         },
         confirmButton = {
-            // With nothing to list at the top level, start on the button instead.
-            val modifier = if (!canGoUp && folders.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier
-            TvButton(modifier = modifier, onClick = { onPick(current) }) { Text(stringResource(R.string.folder_browser_use)) }
+            // The list of volumes isn't a folder, so there is nothing to use yet.
+            if (current != null) {
+                // With nothing to list at the top level, start on the button instead.
+                val modifier = if (!canGoUp && folders.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier
+                TvButton(modifier = modifier, onClick = { onPick(current) }) { Text(stringResource(R.string.folder_browser_use)) }
+            }
         },
         dismissButton = { TvTextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
