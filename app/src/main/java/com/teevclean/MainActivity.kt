@@ -523,6 +523,7 @@ fun TeeVCleanApp(
                                     showSweep = true
                                 }
                             },
+                            onFindLeftovers = { viewModel.currentScreen = Screen.LEFTOVERS },
                             onFindDuplicates = { viewModel.currentScreen = Screen.DUPLICATES },
                             onFreeUpSpace = { viewModel.openStorageManager() },
                             onClearAllCaches = onClearAllCaches?.let { clear -> { clear {} } },
@@ -562,6 +563,20 @@ fun TeeVCleanApp(
                             onScan = { viewModel.findDuplicates() },
                             onDeleteExtras = { group -> viewModel.deleteDuplicates(group) { result -> cleanupResult = result } },
                         )
+                        Screen.LEFTOVERS -> if (access.allFiles) {
+                            LeftoversScreen(
+                                folders = viewModel.leftovers,
+                                isScanning = viewModel.isScanningLeftovers,
+                                onScan = { viewModel.findLeftovers() },
+                                onDelete = { selected -> viewModel.deleteLeftovers(selected) { result -> cleanupResult = result } },
+                            )
+                        } else {
+                            PermissionRationale(
+                                stringResource(R.string.leftovers),
+                                stringResource(R.string.leftovers_needs_access),
+                                onRequestFullAccess,
+                            )
+                        }
                         Screen.HEALTH -> HealthScreen(context, viewModel.storageSummary, viewModel.isRefreshing)
                         Screen.HISTORY -> CleanupHistoryScreen(
                             entries = viewModel.cleanupLog,
@@ -676,6 +691,7 @@ private fun Dashboard(
 @Composable
 private fun CleanupScreen(
     onSweep: () -> Unit,
+    onFindLeftovers: () -> Unit,
     onFindDuplicates: () -> Unit,
     onFreeUpSpace: () -> Unit,
     onClearAllCaches: (() -> Unit)?,
@@ -717,6 +733,14 @@ private fun CleanupScreen(
                     stringResource(R.string.duplicates_desc),
                     stringResource(R.string.action_scan),
                     onClick = onFindDuplicates,
+                )
+            }
+            item {
+                ActionRow(
+                    stringResource(R.string.leftovers),
+                    stringResource(R.string.leftovers_card_desc),
+                    stringResource(R.string.action_scan),
+                    onClick = onFindLeftovers,
                 )
             }
             item {
@@ -1036,6 +1060,60 @@ private fun DuplicatesScreen(
     }
 }
 
+/** Review of folders left by uninstalled apps. Nothing is ticked until the user ticks it. */
+@Composable
+private fun LeftoversScreen(
+    folders: List<LeftoverFolder>,
+    isScanning: Boolean,
+    onScan: () -> Unit,
+    onDelete: (List<LeftoverFolder>) -> Unit,
+) {
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showConfirm by remember { mutableStateOf(false) }
+    // Scanned on every visit: apps may have been installed or removed since the last one.
+    LaunchedEffect(Unit) { onScan() }
+
+    val chosen = folders.filter { it.path in selected }
+    if (showConfirm && chosen.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_leftovers)) },
+            text = { Text(pluralStringResource(R.plurals.confirm_delete_leftovers_desc, chosen.size, chosen.size, formatBytes(chosen.sumOf { it.size }))) },
+            confirmButton = {
+                TvButton(onClick = {
+                    onDelete(chosen)
+                    selected = emptySet()
+                    showConfirm = false
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TvTextButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = { showConfirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    ScreenScaffold(
+        stringResource(R.string.leftovers),
+        stringResource(R.string.leftovers_desc),
+        actions = {
+            if (chosen.isNotEmpty()) {
+                TvButton(onClick = { showConfirm = true }) { Text(stringResource(R.string.delete_selected, chosen.size)) }
+            }
+            TvButton(onClick = onScan) { Text(stringResource(R.string.rescan)) }
+        },
+    ) {
+        when {
+            isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
+            folders.isEmpty() -> Text(stringResource(R.string.no_leftovers), color = Muted, fontSize = 15.sp)
+            else -> ScreenList(spacing = 10.dp) {
+                items(folders, key = { it.path }) { folder ->
+                    SelectableFileRow(folder.app, folder.path, formatBytes(folder.size), folder.path in selected) {
+                        selected = if (folder.path in selected) selected - folder.path else selected + folder.path
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun StorageBreakdownScreen(
     breakdown: StorageBreakdown?,
@@ -1202,6 +1280,7 @@ private fun CleanupKind.labelRes(): Int = when (this) {
     CleanupKind.TRASH -> R.string.schedule_clean_trash
     CleanupKind.FILES -> R.string.large_files
     CleanupKind.DUPLICATES -> R.string.duplicates
+    CleanupKind.LEFTOVERS -> R.string.leftovers
 }
 
 /** "Last run: … · Next run: about …" for the Settings card; null while no schedule is set. */

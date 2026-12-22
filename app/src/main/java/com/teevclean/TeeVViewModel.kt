@@ -108,6 +108,14 @@ enum class Screen(val labelRes: Int, val icon: ImageVector) {
                 "0,2,-0.9,2,-2V7c0,-1.1,-0.9,-2,-2,-2zm0,16H8V7h11v14z",
         ),
     ),
+    LEFTOVERS(
+        R.string.leftovers,
+        menuIcon(
+            "leftovers",
+            "M20,6h-8l-2,-2H4C2.9,4,2,4.9,2,6v12c0,1.1,0.9,2,2,2h16c1.1,0,2,-0.9,2,-2V8C22,6.9,21.1,6,20,6zM16,15H8v-2h8V15z",
+            PathFillType.EvenOdd,
+        ),
+    ),
     SETTINGS(
         R.string.settings,
         menuIcon(
@@ -164,6 +172,11 @@ class TeeVViewModel(
     var duplicateGroups by mutableStateOf(emptyList<DuplicateGroup>())
         private set
     var isScanningDuplicates by mutableStateOf(false)
+        private set
+    /** Folders left behind by uninstalled apps, as of the last scan. */
+    var leftovers by mutableStateOf(emptyList<LeftoverFolder>())
+        private set
+    var isScanningLeftovers by mutableStateOf(false)
         private set
     var cleanupHistory by mutableStateOf(repository.getCleanupHistory())
         private set
@@ -320,6 +333,29 @@ class TeeVViewModel(
             record(CleanupKind.DUPLICATES, result)
             invalidateDuplicates()
             findDuplicates()
+            refreshData()
+            onComplete(result)
+        }
+    }
+
+    fun findLeftovers() {
+        if (isScanningLeftovers) return
+        isScanningLeftovers = true
+        viewModelScope.launch {
+            try {
+                attempt { repository.scanLeftovers() }?.let { leftovers = it }
+            } finally {
+                isScanningLeftovers = false
+            }
+        }
+    }
+
+    fun deleteLeftovers(folders: List<LeftoverFolder>, onComplete: (CleanupResult) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.deleteLeftovers(folders)
+            record(CleanupKind.LEFTOVERS, result)
+            invalidateDuplicates()
+            findLeftovers()
             refreshData()
             onComplete(result)
         }

@@ -208,6 +208,16 @@
         <item quantity="one">Delete %1$d Extra Copy</item>
         <item quantity="other">Delete %1$d Extra Copies</item>
     </plurals>
+    <string name="leftovers">App Leftovers</string>
+    <string name="leftovers_card_desc">Review folders left behind by apps you have uninstalled.</string>
+    <string name="leftovers_desc">Folders from apps that are no longer installed. They can hold game saves or settings, and on a USB drive may belong to another device.</string>
+    <string name="leftovers_needs_access">TeeVClean needs All Files Access to find folders left behind by uninstalled apps.</string>
+    <string name="no_leftovers">No leftover app folders found.</string>
+    <string name="confirm_delete_leftovers">Delete Leftover Folders?</string>
+    <plurals name="confirm_delete_leftovers_desc">
+        <item quantity="one">%1$d folder (%2$s) and everything in it, including any saves or settings, will be permanently deleted. This cannot be undone.</item>
+        <item quantity="other">%1$d folders (%2$s) and everything in them, including any saves or settings, will be permanently deleted. This cannot be undone.</item>
+    </plurals>
     <string name="storage_breakdown">Storage</string>
     <string name="storage_breakdown_desc">See what is using space on your TV: applications, the system, and how much space is free.</string>
     <string name="breakdown_apps">Applications/Data</string>

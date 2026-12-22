@@ -250,6 +250,23 @@ class TeeVViewModelTest {
     }
 
     @Test
+    fun `deleting leftovers logs it and scans again`() {
+        val folder = LeftoverFolder("RetroArch", "/storage/emulated/0/RetroArch", 100)
+        coEvery { repository.scanLeftovers() } returnsMany listOf(listOf(folder), emptyList())
+        coEvery { repository.deleteLeftovers(listOf(folder)) } returns CleanupResult(100, 1)
+        val vm = viewModel()
+        vm.findLeftovers()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(folder), vm.leftovers)
+
+        vm.deleteLeftovers(listOf(folder)) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.leftovers.isEmpty())
+        verify { repository.recordCleanup(listOf(CleanupKind.LEFTOVERS), CleanupResult(100, 1), automatic = false) }
+    }
+
+    @Test
     fun `updating the file filter persists it and rescans`() {
         val vm = viewModel()
         val filter = FileFilter(minSize = 1024, minAgeDays = 7, showInstallers = false)

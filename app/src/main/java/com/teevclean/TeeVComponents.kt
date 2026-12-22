@@ -101,7 +101,7 @@ fun Sidebar(selected: Screen, selectedFocus: FocusRequester, onSelect: (Screen) 
     // Sub-screens without their own menu item highlight, and land focus on, the item they are
     // reached from, so the menu always shows where the user is.
     val menuItem = when (selected) {
-        Screen.DUPLICATES -> Screen.CLEAN
+        Screen.DUPLICATES, Screen.LEFTOVERS -> Screen.CLEAN
         Screen.BREAKDOWN, Screen.HISTORY -> Screen.OVERVIEW
         else -> selected
     }
@@ -122,7 +122,7 @@ fun Sidebar(selected: Screen, selectedFocus: FocusRequester, onSelect: (Screen) 
         }
         Spacer(Modifier.height(32.dp))
         Screen.entries
-            .filter { it != Screen.SETTINGS && it != Screen.DUPLICATES && it != Screen.BREAKDOWN && it != Screen.HISTORY }
+            .filter { it != Screen.SETTINGS && it != Screen.DUPLICATES && it != Screen.LEFTOVERS && it != Screen.BREAKDOWN && it != Screen.HISTORY }
             .forEach { screen -> NavItem(screen, menuItem, onSelect, selectedFocus.takeIf { screen == menuItem }) }
         Spacer(Modifier.weight(1f))
         NavItem(Screen.SETTINGS, menuItem, onSelect, selectedFocus.takeIf { menuItem == Screen.SETTINGS })

@@ -221,6 +221,7 @@ enum class CleanupKind {
     TRASH,
     FILES,
     DUPLICATES,
+    LEFTOVERS,
 }
 
 /**
@@ -787,9 +788,64 @@ class TeeVRepository(private val context: Context) {
      * full access, since nothing found could be deleted.
      */
     private suspend fun allVolumeFiles(): List<Pair<String, FileSummary>> {
-        if (!hasFullStorageAccess()) return emptyList()
-        val roots = listOf(Environment.getExternalStorageDirectory()) + connectedDrives().map { File(it.path) }
-        return roots.flatMap { volumeFiles(it) }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+        return volumeRoots().flatMap { volumeFiles(it) }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+    }
+
+    /** Internal storage and every connected drive; empty without full access. */
+    private fun volumeRoots(): List<File> =
+        if (hasFullStorageAccess()) {
+            listOf(Environment.getExternalStorageDirectory()) + connectedDrives().map { File(it.path) }
+        } else {
+            emptyList()
+        }
+
+    /**
+     * Every app Android has a record of, or null if that can't be trusted. Includes apps installed
+     * only for another user of this TV, archived apps, and ones uninstalled with their data kept:
+     * their folders are still wanted.
+     */
+    private fun knownApps(): KnownApps? {
+        val pm = context.packageManager
+        val apps = pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        // A list without TeeVClean itself is incomplete, and would make every app look uninstalled.
+        if (apps.none { it.packageName == context.packageName }) return null
+        return KnownApps(apps.map { it.packageName }, apps.map { it.loadLabel(pm).toString() })
+    }
+
+    private fun leftoverFolders(): List<Pair<File, String>> {
+        val roots = volumeRoots().ifEmpty { return emptyList() }
+        val known = knownApps() ?: return emptyList()
+        return roots.flatMap { LeftoverRules.find(it, known) }.filterNot { (folder, _) -> isSymlink(folder) }
+    }
+
+    /** Folders left behind by uninstalled apps, largest first. Only ever removed after review. */
+    suspend fun scanLeftovers(): List<LeftoverFolder> = withContext(Dispatchers.IO) {
+        leftoverFolders().map { (folder, app) ->
+            ensureActive()
+            LeftoverFolder(app, folder.path, treeSize(folder))
+        }.sortedByDescending { it.size }
+    }
+
+    /**
+     * Deletes the chosen [folders] with everything in them. Each is checked again first, so one
+     * whose app has been installed since the scan stays.
+     */
+    suspend fun deleteLeftovers(folders: List<LeftoverFolder>): CleanupResult = withContext(Dispatchers.IO) {
+        val stillLeftover = leftoverFolders().mapTo(HashSet()) { (folder, _) -> folder.path }
+        var freed = 0L
+        var removed = 0
+        for (folder in folders.filter { it.path in stillLeftover }) {
+            val file = File(folder.path)
+            val before = treeSize(file)
+            if (deleteTree(file)) {
+                removed++
+                freed += before
+            } else {
+                // Whatever could be deleted is gone, so count it.
+                freed += (before - treeSize(file)).coerceAtLeast(0L)
+            }
+        }
+        CleanupResult(freed, removed, itemsFailed = folders.size - removed)
     }
 
     /**
