@@ -186,6 +186,7 @@ class TeeVViewModel(
         private set
 
     private var refreshJob: Job? = null
+    private var duplicateScanJob: Job? = null
 
     init {
         // Schedules from before the time-of-day option get lined up with it once.
@@ -290,18 +291,20 @@ class TeeVViewModel(
     fun findDuplicates() {
         if (isScanningDuplicates) return
         isScanningDuplicates = true
-        viewModelScope.launch {
+        duplicateScanJob = viewModelScope.launch {
             try {
                 attempt { repository.scanDuplicates() }?.let { duplicateGroups = it }
             } finally {
-                isScanningDuplicates = false
+                // A cancelled scan must not clear the flag while its replacement is running.
+                if (duplicateScanJob === coroutineContext[Job]) isScanningDuplicates = false
             }
         }
     }
 
-    fun deleteDuplicates(files: List<FileSummary>, onComplete: (CleanupResult) -> Unit) {
+    /** Deletes the extra copies in [group], keeping its first file. */
+    fun deleteDuplicates(group: DuplicateGroup, onComplete: (CleanupResult) -> Unit) {
         viewModelScope.launch {
-            val result = repository.deleteFiles(files)
+            val result = repository.deleteDuplicateExtras(group)
             record(CleanupKind.DUPLICATES, result)
             invalidateDuplicates()
             findDuplicates()
@@ -323,8 +326,12 @@ class TeeVViewModel(
     /**
      * Drops duplicate groups that may no longer match the disk. A stale group is dangerous:
      * if its kept copy was deleted elsewhere, "delete extras" would remove the last copy.
+     * A scan still running may already have read the old state, so it is dropped as well.
      */
     private fun invalidateDuplicates() {
+        duplicateScanJob?.cancel()
+        duplicateScanJob = null
+        isScanningDuplicates = false
         duplicateGroups = emptyList()
     }
 
@@ -344,12 +351,16 @@ class TeeVViewModel(
 
     fun freeBytes(): Long = repository.freeBytes()
 
-    /** Records what Android's clear-all-caches prompt freed, measured against [freeBefore]. */
+    /**
+     * Records what Android's clear-all-caches prompt freed, measured against [freeBefore] (0 when
+     * unknown, which counts as nothing freed rather than all the free space there is).
+     */
     fun onSystemCachesCleared(freeBefore: Long, onComplete: (Long) -> Unit) {
         viewModelScope.launch {
             val freed = withContext(Dispatchers.IO) {
                 // Android doesn't report an item count, so only the bytes are recorded.
-                (repository.freeBytes() - freeBefore).coerceAtLeast(0L).also {
+                val freedBytes = if (freeBefore > 0L) (repository.freeBytes() - freeBefore).coerceAtLeast(0L) else 0L
+                freedBytes.also {
                     repository.recordCleanup(listOf(CleanupKind.APP_CACHES), CleanupResult(it, 0), automatic = false)
                 }
             }

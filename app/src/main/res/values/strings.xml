@@ -163,6 +163,13 @@
         <item quantity="other">Freed %1$s across %2$d items.</item>
     </plurals>
 
+    <string name="cleanup_not_deleted">Nothing Deleted</string>
+    <plurals name="cleanup_failed">
+        <item quantity="one">%1$d file was not deleted. It may have changed, be in use, or be on a drive that isn\'t connected.</item>
+        <item quantity="other">%1$d files were not deleted. They may have changed, be in use, or be on a drive that isn\'t connected.</item>
+    </plurals>
+    <string name="add_folder_first">Add a folder first - this only covers the folders you choose.</string>
+
     <string name="filter_installers">Installers</string>
     <string name="filter_already_installed">Already Installed</string>
     <string name="installed_suffix">%1$s · App Already Installed</string>
@@ -185,6 +192,7 @@
     <string name="duplicates_desc">Files that look identical in the folders you added. The newest copy is kept.</string>
     <string name="action_scan">Scan</string>
     <string name="no_duplicates">No duplicate files found in your added folders.</string>
+    <string name="duplicates_no_folders">No folders to scan yet. Add one in Settings, under Custom Folders.</string>
     <string name="rescan">Rescan</string>
     <plurals name="duplicate_group">
         <item quantity="one">%1$d Copy · %2$s Each</item>

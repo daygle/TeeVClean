@@ -158,6 +158,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android may restart the app while its clear-caches prompt is open.
+        freeBeforeCacheClear = savedInstanceState?.getLong(STATE_FREE_BEFORE_CACHE_CLEAR) ?: 0L
         setContent {
             // Dialogs take their colours from the Material theme, so it must be the app's dark one.
             TeeVTheme {
@@ -188,6 +190,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(STATE_FREE_BEFORE_CACHE_CLEAR, freeBeforeCacheClear)
     }
 
     private fun pickFolder() {
@@ -408,10 +415,10 @@ fun TeeVCleanApp(
     }
     if (showSweep) {
         SweepDialog(onDismiss = { showSweep = false }) {
-            viewModel.sweepJunk { result ->
-                showSweep = false
-                cleanupResult = result
-            }
+            // Closed straight away, like Clean Now: a second press must not start a second sweep.
+            showSweep = false
+            Toast.makeText(context, R.string.cleaning_in_progress, Toast.LENGTH_SHORT).show()
+            viewModel.sweepJunk { result -> cleanupResult = result }
         }
     }
     cleanupResult?.let { result ->
@@ -487,7 +494,15 @@ fun TeeVCleanApp(
                     when (viewModel.currentScreen) {
                         Screen.OVERVIEW -> Dashboard(viewModel.storageSummary, viewModel.apps, viewModel.largeFiles, viewModel.cleanupHistory, cleanupButtonFocus, { showCleanup = true }) { viewModel.currentScreen = it }
                         Screen.CLEAN -> CleanupScreen(
-                            onSweep = { showSweep = true },
+                            onSweep = {
+                                // The sweep only covers added folders; without any it would claim all is clean.
+                                if (viewModel.customFolders.isEmpty()) {
+                                    Toast.makeText(context, R.string.add_folder_first, Toast.LENGTH_LONG).show()
+                                    onAddFolder()
+                                } else {
+                                    showSweep = true
+                                }
+                            },
                             onFindDuplicates = { viewModel.currentScreen = Screen.DUPLICATES },
                             onFreeUpSpace = { viewModel.openStorageManager() },
                             onClearAllCaches = onClearAllCaches?.let { clear -> { clear {} } },
@@ -523,10 +538,11 @@ fun TeeVCleanApp(
                         Screen.DUPLICATES -> DuplicatesScreen(
                             groups = viewModel.duplicateGroups,
                             isScanning = viewModel.isScanningDuplicates,
+                            hasFolders = viewModel.customFolders.isNotEmpty(),
                             onScan = { viewModel.findDuplicates() },
-                            onDeleteExtras = { extras -> viewModel.deleteDuplicates(extras) { result -> cleanupResult = result } },
+                            onDeleteExtras = { group -> viewModel.deleteDuplicates(group) { result -> cleanupResult = result } },
                         )
-                        Screen.HEALTH -> HealthScreen(context, viewModel.storageSummary)
+                        Screen.HEALTH -> HealthScreen(context, viewModel.storageSummary, viewModel.isRefreshing)
                         Screen.HISTORY -> CleanupHistoryScreen(
                             entries = viewModel.cleanupLog,
                             onClear = { viewModel.clearCleanupLog() },
@@ -935,8 +951,9 @@ private fun AppRow(
 private fun DuplicatesScreen(
     groups: List<DuplicateGroup>,
     isScanning: Boolean,
+    hasFolders: Boolean,
     onScan: () -> Unit,
-    onDeleteExtras: (List<FileSummary>) -> Unit,
+    onDeleteExtras: (DuplicateGroup) -> Unit,
 ) {
     var pending by remember { mutableStateOf<DuplicateGroup?>(null) }
     LaunchedEffect(Unit) { if (groups.isEmpty() && !isScanning) onScan() }
@@ -949,7 +966,7 @@ private fun DuplicatesScreen(
             text = { Text(pluralStringResource(R.plurals.confirm_delete_dupes_desc, extras.size, extras.size, formatBytes(group.reclaimableBytes))) },
             confirmButton = {
                 TvButton(onClick = {
-                    onDeleteExtras(extras)
+                    onDeleteExtras(group)
                     pending = null
                 }) { Text(stringResource(R.string.delete)) }
             },
@@ -964,7 +981,7 @@ private fun DuplicatesScreen(
     ) {
         when {
             isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
-            groups.isEmpty() -> Text(stringResource(R.string.no_duplicates), color = Muted, fontSize = 15.sp)
+            groups.isEmpty() -> Text(stringResource(if (hasFolders) R.string.no_duplicates else R.string.duplicates_no_folders), color = Muted, fontSize = 15.sp)
             else -> ScreenList {
                 items(groups, key = { it.files.first().uri }) { group ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(20.dp)) {
@@ -1057,8 +1074,9 @@ private fun BreakdownRow(label: String, value: String, swatch: Color, indent: Bo
 }
 
 @Composable
-private fun HealthScreen(context: Context, storage: StorageSummary) {
-    val network = remember { hasInternet(context) }
+private fun HealthScreen(context: Context, storage: StorageSummary, isRefreshing: Boolean) {
+    // Checked again with each refresh, so coming back from network settings shows the new state.
+    val network = remember(isRefreshing) { hasInternet(context) }
     val healthy = storage.fraction <= LOW_SPACE_FRACTION
     ScreenScaffold(stringResource(R.string.device_health), stringResource(R.string.device_health_desc)) {
         ScreenList(spacing = 10.dp) {
@@ -1079,10 +1097,14 @@ private fun HealthScreen(context: Context, storage: StorageSummary) {
     }
 }
 
-/** Whether the active network reaches the internet; false when it can't be read. */
+/** Whether Android confirmed the active network reaches the internet; false when it can't be read. */
 private fun hasInternet(context: Context): Boolean = try {
     val manager = context.getSystemService(ConnectivityManager::class.java)
-    manager?.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    // INTERNET alone only means the network is set up for it; VALIDATED means it was reached.
+    manager?.getNetworkCapabilities(manager.activeNetwork)?.let {
+        it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } == true
 } catch (_: SecurityException) {
     false
 }
@@ -1292,7 +1314,9 @@ private fun ReviewCleanupDialog(
             TvButton(
                 modifier = revealBottom,
                 onClick = {
-                    if ((selected.sweepDevice || selected.trash || selected.appCaches) && !hasStorageAccess) {
+                    val needsStorage = selected.sweepDevice || selected.trash || selected.appCaches ||
+                        (selected.installedApks && !hasFolders)
+                    if (needsStorage && !hasStorageAccess) {
                         onDismiss()
                         onRequireStorage()
                     } else {
@@ -1515,12 +1539,20 @@ private fun FilterDialog(
 private fun CleanupResultDialog(result: CleanupResult, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.cleanup_complete)) },
+        title = {
+            val nothingDeleted = result.itemsRemoved == 0 && result.itemsFailed > 0
+            Text(stringResource(if (nothingDeleted) R.string.cleanup_not_deleted else R.string.cleanup_complete))
+        },
         text = {
-            if (result.itemsRemoved == 0) {
-                Text(stringResource(R.string.cleanup_nothing))
-            } else {
-                Text(pluralStringResource(R.plurals.cleanup_freed, result.itemsRemoved, formatBytes(result.freedBytes), result.itemsRemoved))
+            Column {
+                if (result.itemsRemoved > 0) {
+                    Text(pluralStringResource(R.plurals.cleanup_freed, result.itemsRemoved, formatBytes(result.freedBytes), result.itemsRemoved))
+                } else if (result.itemsFailed == 0) {
+                    Text(stringResource(R.string.cleanup_nothing))
+                }
+                if (result.itemsFailed > 0) {
+                    Text(pluralStringResource(R.plurals.cleanup_failed, result.itemsFailed, result.itemsFailed), color = Warning)
+                }
             }
         },
         confirmButton = { TvButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = onDismiss) { Text(stringResource(R.string.done)) } },
@@ -1528,6 +1560,7 @@ private fun CleanupResultDialog(result: CleanupResult, onDismiss: () -> Unit) {
 }
 
 private const val RARELY_USED_DAYS = 90L
+private const val STATE_FREE_BEFORE_CACHE_CLEAR = "free_before_cache_clear"
 
 private fun openUsageAccessSettings(context: Context) {
     try {

@@ -135,6 +135,48 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `partial downloads are only swept once settled`() {
+        val hour = 60L * 60 * 1000
+        val now = 1000 * hour
+        listOf("a.part", "b.partial", "c.crdownload", "d.download").forEach {
+            assertFalse("$it still downloading", FileClassifier.isSweepableFile(it, now - hour, now))
+            assertFalse("$it unknown date", FileClassifier.isSweepableFile(it, 0, now))
+            assertTrue("$it abandoned", FileClassifier.isSweepableFile(it, now - 25 * hour, now))
+        }
+    }
+
+    @Test
+    fun `a file has one identity as a document and as a path`() {
+        val root = "/storage/emulated/0"
+        val saf = "com.android.externalstorage.documents"
+        val path = FileIdentity.ofPath("$root/Movies/Film.mkv")
+        assertEquals(path, FileIdentity.ofDocument(saf, "primary:Movies/Film.mkv", root))
+        assertEquals(path, FileIdentity.ofDocument("com.android.providers.downloads.documents", "raw:$root/Movies/Film.mkv", root))
+        assertEquals(
+            FileIdentity.ofPath("/storage/1234-ABCD/Film.mkv"),
+            FileIdentity.ofDocument(saf, "1234-ABCD:Film.mkv", root),
+        )
+        assertFalse(path == FileIdentity.ofDocument(saf, "primary:Movies/Other.mkv", root))
+        // Another provider's ids are opaque, so they never collide with a path.
+        assertEquals("com.example.docs/primary:a", FileIdentity.ofDocument("com.example.docs", "primary:a", root))
+    }
+
+    @Test
+    fun `fingerprint covers small files whole and samples across large ones`() {
+        val mb = 1024L * 1024
+        assertEquals(listOf(0L to 3 * mb), FingerprintRanges.of(3 * mb))
+        listOf(4 * mb + 1, 700 * mb, 40_000 * mb).forEach { size ->
+            val ranges = FingerprintRanges.of(size)
+            assertEquals(0L, ranges.first().first)
+            assertEquals(size, ranges.last().let { it.first + it.second })
+            ranges.zipWithNext().forEach { (a, b) ->
+                assertTrue("in order, no overlap", b.first >= a.first + a.second)
+                assertTrue("no large unsampled gap", b.first - (a.first + a.second) <= size / 30)
+            }
+        }
+    }
+
+    @Test
     fun `trashed media is matched by android's trash prefix only`() {
         assertTrue(FileClassifier.isTrashed(".trashed-1735689600-IMG_0001.jpg"))
         assertTrue(FileClassifier.isTrashed(".TRASHED-1735689600-clip.mp4"))

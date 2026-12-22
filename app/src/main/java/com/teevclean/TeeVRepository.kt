@@ -91,8 +91,11 @@ data class FileSummary(
     val alreadyInstalled: Boolean = false,
 )
 
-/** Outcome of a cleanup action, so the UI can report what was actually removed. */
-data class CleanupResult(val freedBytes: Long, val itemsRemoved: Int)
+/**
+ * Outcome of a cleanup action, so the UI can report what was actually removed. [itemsFailed]
+ * counts files the user chose that could not be deleted.
+ */
+data class CleanupResult(val freedBytes: Long, val itemsRemoved: Int, val itemsFailed: Int = 0)
 
 /**
  * A set of files that appear to be identical. [files] is ordered newest-first; keeping the
@@ -272,7 +275,13 @@ object FileClassifier {
         val lower = name?.lowercase() ?: return false
         return lower.endsWith(".tmp") || lower.endsWith(".temp") || lower.endsWith(".log") ||
             lower == ".ds_store" || lower == "thumbs.db" || lower.endsWith(".thumbnails") ||
-            lower.endsWith(".part") || lower.endsWith(".partial") ||
+            isPartialDownload(lower)
+    }
+
+    /** Partial downloads from browsers and downloaders; only junk once nothing is writing them. */
+    fun isPartialDownload(name: String?): Boolean {
+        val lower = name?.lowercase() ?: return false
+        return lower.endsWith(".part") || lower.endsWith(".partial") ||
             lower.endsWith(".crdownload") || lower.endsWith(".download")
     }
 
@@ -306,9 +315,10 @@ object FileClassifier {
         return modified > 0 && modified < now - TimeUnit.DAYS.toMillis(STALE_INCOMPLETE_DAYS)
     }
 
-    /** Every file rule the temp-file sweep applies. */
+    /** Every file rule the temp-file sweep applies. A partial download must have settled first. */
     fun isSweepableFile(name: String?, modified: Long, now: Long): Boolean =
-        isJunk(name) || isForeignMetadata(name) || isStaleIncompleteDownload(name, modified, now)
+        (isJunk(name) && (!isPartialDownload(name) || hasSettled(modified, now))) ||
+            isForeignMetadata(name) || isStaleIncompleteDownload(name, modified, now)
 
     /**
      * Media in Android's trash (Android 11+), stored as `.trashed-<expiry>-<name>` until Android
@@ -340,6 +350,58 @@ object FileClassifier {
 
     const val STALE_INCOMPLETE_DAYS = 7L
     const val SETTLED_HOURS = 24L
+}
+
+/**
+ * One identity per physical file. The same folder can be reached as a system-picker document
+ * (`content://`) and as a plain path (`file://`), and a file listed under both would look like
+ * its own duplicate - deleting the "extra" would then delete the only copy.
+ */
+object FileIdentity {
+    private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
+    private const val DOWNLOADS = "com.android.providers.downloads.documents"
+    private const val RAW_PREFIX = "raw:"
+
+    /** Identity of a document; [primaryRoot] is the path of internal shared storage. */
+    fun ofDocument(authority: String?, documentId: String, primaryRoot: String): String {
+        val path = when {
+            authority == EXTERNAL_STORAGE && ':' in documentId -> {
+                val volume = documentId.substringBefore(':')
+                val root = if (volume == "primary") primaryRoot else "/storage/$volume"
+                "$root/${documentId.substringAfter(':')}"
+            }
+            authority == DOWNLOADS && documentId.startsWith(RAW_PREFIX) -> documentId.removePrefix(RAW_PREFIX)
+            else -> return "$authority/$documentId"
+        }
+        return ofPath(path)
+    }
+
+    /** Shared storage ignores case, so paths are compared without it. */
+    fun ofPath(path: String): String = path.trimEnd('/').lowercase()
+}
+
+/** Which parts of a file are hashed to compare content without reading all of it. */
+object FingerprintRanges {
+    private const val EDGE_BYTES = 1L * 1024 * 1024
+    private const val MIDDLE_SAMPLES = 32
+    private const val MIDDLE_SAMPLE_BYTES = 64L * 1024
+
+    /**
+     * (start, length) pairs: all of a small file, otherwise both ends plus samples spread evenly
+     * between them. The ends alone are not enough: a download client reserves the full size and
+     * often fetches the first and last pieces first, so a half-finished video would match the
+     * finished one.
+     */
+    fun of(size: Long): List<Pair<Long, Long>> {
+        val sampled = 2 * EDGE_BYTES + MIDDLE_SAMPLES * MIDDLE_SAMPLE_BYTES
+        if (size <= sampled) return listOf(0L to size)
+        val step = (size - 2 * EDGE_BYTES - MIDDLE_SAMPLE_BYTES) / (MIDDLE_SAMPLES - 1)
+        return buildList {
+            add(0L to EDGE_BYTES)
+            repeat(MIDDLE_SAMPLES) { add(EDGE_BYTES + it * step to MIDDLE_SAMPLE_BYTES) }
+            add(size - EDGE_BYTES to EDGE_BYTES)
+        }
+    }
 }
 
 class TeeVRepository(private val context: Context) {
@@ -613,14 +675,15 @@ class TeeVRepository(private val context: Context) {
 
         val publicFiles = publicRoots.distinct().flatMap { root ->
             root.listFiles().orEmpty().filter { it.isFile }.map { file ->
-                FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
+                FileIdentity.ofPath(file.path) to
+                    FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
             }
         }
 
         // Folders the user granted through the Storage Access Framework; entries here are deletable.
-        val safFiles = grantedSafFiles().map { it.toSummary() }
+        val safFiles = grantedSafFiles().map { it.identity to it.toSummary() }
 
-        return (publicFiles + safFiles).distinctBy { it.uri }
+        return (publicFiles + safFiles).distinctBy { it.first }.map { it.second }
     }
 
     suspend fun scanLargeFiles(): List<FileSummary> = withContext(Dispatchers.IO) {
@@ -714,12 +777,11 @@ class TeeVRepository(private val context: Context) {
         val mimeType: String?,
         val size: Long,
         val modified: Long,
+        /** Same file reached through overlapping folders, or as both document and path, shares this. */
+        val identity: String,
     ) {
         val isDirectory: Boolean get() = mimeType == Document.MIME_TYPE_DIR
         val isFile: Boolean get() = !isDirectory && !mimeType.isNullOrEmpty()
-
-        /** Same document reached through overlapping trees (a folder and its sub-folder) shares this. */
-        val identity: String get() = "${uri.authority}/$documentId"
 
         fun toSummary() = FileSummary(name, parentName, size, modified, uri.toString())
     }
@@ -745,6 +807,7 @@ class TeeVRepository(private val context: Context) {
         }
 
         val resolver = context.contentResolver
+        val primaryRoot = Environment.getExternalStorageDirectory().path
         val entries = mutableListOf<SafEntry>()
         val queue = ArrayDeque<Pair<String, String>>()
         queue.add(rootId to documentName(treeUri, rootId).orEmpty())
@@ -769,6 +832,7 @@ class TeeVRepository(private val context: Context) {
                             mimeType = cursor.getString(2),
                             size = if (cursor.isNull(3)) 0L else cursor.getLong(3),
                             modified = if (cursor.isNull(4)) 0L else cursor.getLong(4),
+                            identity = FileIdentity.ofDocument(treeUri.authority, id, primaryRoot),
                         )
                         entries.add(entry)
                         if (entry.isDirectory) queue.add(id to entry.name)
@@ -814,6 +878,7 @@ class TeeVRepository(private val context: Context) {
                         mimeType = if (isDir) Document.MIME_TYPE_DIR else FILE_MIME_TYPE,
                         size = if (isDir) 0L else child.length(),
                         modified = child.lastModified(),
+                        identity = FileIdentity.ofPath(child.path),
                     ),
                 )
                 if (isDir) queue.add(child)
@@ -894,7 +959,20 @@ class TeeVRepository(private val context: Context) {
                 removed++
             }
         }
-        CleanupResult(freed, removed)
+        CleanupResult(freed, removed, itemsFailed = files.size - removed)
+    }
+
+    /**
+     * Deletes every copy in [group] except the first. The kept copy and each extra are read again
+     * just before, because either may have changed since the scan (deleted elsewhere, drive
+     * unplugged, still downloading); an extra that no longer matches a readable kept copy stays.
+     */
+    suspend fun deleteDuplicateExtras(group: DuplicateGroup): CleanupResult = withContext(Dispatchers.IO) {
+        val extras = group.files.drop(1)
+        val kept = group.files.firstOrNull()?.let { fileFingerprint(it) }
+            ?: return@withContext CleanupResult(0, 0, itemsFailed = extras.size)
+        val result = deleteFiles(extras.filter { fileFingerprint(it) == kept })
+        result.copy(itemsFailed = extras.size - result.itemsRemoved)
     }
 
     /**
@@ -928,10 +1006,10 @@ class TeeVRepository(private val context: Context) {
     }
 
     /**
-     * SHA-256 over the first and last [FINGERPRINT_BYTES] of a file (the whole file when it is
-     * smaller). Sampling both ends, on top of the exact size match, keeps hashing fast without
-     * matching files that merely share a common header. Returns null when the file can't be
-     * read as reported, which excludes it from duplicate detection rather than risk a false match.
+     * SHA-256 over the parts of a file picked by [FingerprintRanges] (the whole file when it is
+     * small). Sampling, on top of the exact size match, keeps hashing fast on large videos.
+     * Returns null when the file can't be read as reported, which excludes it from duplicate
+     * detection rather than risk a false match.
      */
     private fun fileFingerprint(file: FileSummary): String? = try {
         context.contentResolver.openFileDescriptor(file.uri.toUri(), "r")?.let { pfd ->
@@ -940,11 +1018,8 @@ class TeeVRepository(private val context: Context) {
                 val size = channel.size()
                 if (size != file.size) return@use null
                 val digest = MessageDigest.getInstance("SHA-256")
-                val head = minOf(size, FINGERPRINT_BYTES)
-                if (!digestRange(channel, 0, head, digest)) return@use null
-                if (size > head) {
-                    val tailStart = maxOf(head, size - FINGERPRINT_BYTES)
-                    if (!digestRange(channel, tailStart, size - tailStart, digest)) return@use null
+                for ((start, length) in FingerprintRanges.of(size)) {
+                    if (!digestRange(channel, start, length, digest)) return@use null
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
@@ -1382,9 +1457,6 @@ class TeeVRepository(private val context: Context) {
 
         /** Ignore files below this size when hunting duplicates - tiny files aren't worth the churn. */
         private const val MIN_DUPLICATE_BYTES = 1L * 1024 * 1024
-
-        /** Bytes hashed from each end of a file to fingerprint its content for duplicate detection. */
-        private const val FINGERPRINT_BYTES = 1L * 1024 * 1024
 
         /** Files hashed at once; a large duplicate set must not exhaust the process' file descriptors. */
         private const val FINGERPRINT_CONCURRENCY = 4

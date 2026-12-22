@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -127,10 +128,11 @@ class TeeVViewModelTest {
 
     @Test
     fun `manual clean-ups are logged with their kind`() {
-        coEvery { repository.deleteFiles(any()) } returns CleanupResult(4096, 1)
+        val group = DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096)
+        coEvery { repository.deleteDuplicateExtras(group) } returns CleanupResult(4096, 1)
         val vm = viewModel()
 
-        vm.deleteDuplicates(listOf(file)) {}
+        vm.deleteDuplicates(group) {}
         testDispatcher.scheduler.advanceUntilIdle()
 
         verify { repository.recordCleanup(listOf(CleanupKind.DUPLICATES), CleanupResult(4096, 1), automatic = false) }
@@ -197,6 +199,37 @@ class TeeVViewModelTest {
 
         coVerify(exactly = 1) { repository.scanDuplicates() }
         assertFalse(vm.isScanningDuplicates)
+    }
+
+    @Test
+    fun `a duplicate scan overtaken by a deletion never shows its stale groups`() {
+        coEvery { repository.scanDuplicates() } coAnswers {
+            delay(1_000)
+            listOf(DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096))
+        }
+        coEvery { repository.deleteFiles(any()) } returns CleanupResult(4096, 1)
+        val vm = viewModel()
+        vm.findDuplicates()
+        testDispatcher.scheduler.advanceTimeBy(500)
+
+        vm.deleteFiles(listOf(file)) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.duplicateGroups.isEmpty())
+        assertFalse(vm.isScanningDuplicates)
+    }
+
+    @Test
+    fun `cache clear with an unknown starting point does not count all free space as freed`() {
+        every { repository.freeBytes() } returns 5_000_000_000L
+        val vm = viewModel()
+
+        vm.onSystemCachesCleared(freeBefore = 0L) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        verify(timeout = 5_000) {
+            repository.recordCleanup(listOf(CleanupKind.APP_CACHES), CleanupResult(0, 0), automatic = false)
+        }
     }
 
     @Test
