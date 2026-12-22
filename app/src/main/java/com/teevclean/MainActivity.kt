@@ -558,7 +558,7 @@ fun TeeVCleanApp(
                         Screen.DUPLICATES -> DuplicatesScreen(
                             groups = viewModel.duplicateGroups,
                             isScanning = viewModel.isScanningDuplicates,
-                            hasFolders = viewModel.customFolders.isNotEmpty(),
+                            canScan = viewModel.customFolders.isNotEmpty() || access.allFiles,
                             onScan = { viewModel.findDuplicates() },
                             onDeleteExtras = { group -> viewModel.deleteDuplicates(group) { result -> cleanupResult = result } },
                         )
@@ -977,7 +977,7 @@ private fun AppRow(
 private fun DuplicatesScreen(
     groups: List<DuplicateGroup>,
     isScanning: Boolean,
-    hasFolders: Boolean,
+    canScan: Boolean,
     onScan: () -> Unit,
     onDeleteExtras: (DuplicateGroup) -> Unit,
 ) {
@@ -1007,7 +1007,7 @@ private fun DuplicatesScreen(
     ) {
         when {
             isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
-            groups.isEmpty() -> Text(stringResource(if (hasFolders) R.string.no_duplicates else R.string.duplicates_no_folders), color = Muted, fontSize = 15.sp)
+            groups.isEmpty() -> Text(stringResource(if (canScan) R.string.no_duplicates else R.string.duplicates_no_folders), color = Muted, fontSize = 15.sp)
             else -> ScreenList {
                 items(groups, key = { it.files.first().uri }) { group ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(20.dp)) {

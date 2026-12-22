@@ -51,7 +51,7 @@
 
 
     <string name="large_files_desc">Review your downloads and media files. Unknown files are never deleted automatically.</string>
-    <string name="no_large_files">No files were found in the accessible Downloads and media folders.</string>
+    <string name="no_large_files">No files matched. Allow All Files Access in Settings to look through all storage, or change the filters.</string>
     <string name="folder_access_disclaimer">Folder access uses Android\'s Storage Access Framework. You stay in control of the location.</string>
 
     <string name="app_review_desc">Apps are sorted by storage used, including ones that came with the TV. Without usage access, sizes cover the installed app only and last-used dates are unavailable.</string>
@@ -120,9 +120,9 @@
     <string name="settings_storage_access">Folder Access</string>
     <string name="settings_storage_access_desc">Required to scan custom folders for large and duplicate files.</string>
     <string name="settings_all_files_access">All Files Access</string>
-    <string name="settings_all_files_access_desc">Required to sweep junk and trash across internal storage and USB or SD drives, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
+    <string name="settings_all_files_access_desc">Required to look for large and duplicate files everywhere, sweep junk and trash across internal storage and USB or SD drives, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
     <string name="settings_scanned_folders">Custom Folders</string>
-    <string name="settings_scanned_folders_desc">Folders added for downloads, media and duplicate scanning. Add the folders you want scanned here.</string>
+    <string name="settings_scanned_folders_desc">Folders to sweep for junk, and to scan for large and duplicate files when All Files Access is off.</string>
     <string name="settings_no_folders">No custom folders added yet.</string>
     <string name="settings_privacy_policy">Privacy Policy</string>
     <string name="settings_about">About TeeVClean</string>
@@ -195,10 +195,10 @@
     <string name="uninstall">Uninstall</string>
 
     <string name="duplicates">Duplicates</string>
-    <string name="duplicates_desc">Files that look identical in the folders you added. The newest copy is kept.</string>
+    <string name="duplicates_desc">Files that look identical on the same drive. The newest copy is kept.</string>
     <string name="action_scan">Scan</string>
-    <string name="no_duplicates">No duplicate files found in your added folders.</string>
-    <string name="duplicates_no_folders">No folders to scan yet. Add one in Settings, under Custom Folders.</string>
+    <string name="no_duplicates">No duplicate files found.</string>
+    <string name="duplicates_no_folders">Nothing to scan yet. In Settings, allow All Files Access or add a custom folder.</string>
     <string name="rescan">Rescan</string>
     <plurals name="duplicate_group">
         <item quantity="one">%1$d Copy · %2$s Each</item>

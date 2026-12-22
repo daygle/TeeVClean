@@ -162,6 +162,21 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `volume tells internal storage and each drive apart`() {
+        assertEquals("/storage/emulated/0", FileIdentity.volumeOf("/storage/emulated/0/movies/a.mkv"))
+        assertEquals("/storage/1234-abcd", FileIdentity.volumeOf("/storage/1234-abcd/movies/a.mkv"))
+        assertEquals("com.example.docs", FileIdentity.volumeOf("com.example.docs/primary:a/b"))
+    }
+
+    @Test
+    fun `deep review skips small files but keeps installers`() {
+        val mb = 1024L * 1024
+        assertTrue(FileClassifier.isWorthDeepReview("film.mkv", mb))
+        assertFalse(FileClassifier.isWorthDeepReview("save.dat", mb - 1))
+        assertTrue(FileClassifier.isWorthDeepReview("app.apk", 10))
+    }
+
+    @Test
     fun `fingerprint covers small files whole and samples across large ones`() {
         val mb = 1024L * 1024
         assertEquals(listOf(0L to 3 * mb), FingerprintRanges.of(3 * mb))

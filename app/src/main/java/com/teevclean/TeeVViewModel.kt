@@ -215,7 +215,6 @@ class TeeVViewModel(
                 attempt { repository.removableDrives() }?.let { drives = it }
                 storageDeferred.await()?.let { storageSummary = it }
                 appsDeferred.await()?.let { apps = it }
-                filesDeferred.await()?.let { largeFiles = it }
                 cleanupHistory = repository.getCleanupHistory()
                 cleanupLog = repository.getCleanupLog()
                 lastAutomaticRun = repository.getLastAutomaticRun()
@@ -224,6 +223,8 @@ class TeeVViewModel(
                 scheduleOptions = repository.getScheduleOptions()
                 customFolders = repository.getCustomFolders()
                 attempt { repository.unreachableFolders(customFolders) }?.let { missingFolders = it }
+                // Last, because looking through all storage can take a while.
+                filesDeferred.await()?.let { largeFiles = it }
             } finally {
                 // A superseded refresh must not clear the flag while its replacement is running.
                 if (refreshJob === coroutineContext[Job]) isRefreshing = false

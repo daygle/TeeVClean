@@ -30,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -364,6 +366,13 @@ object FileClassifier {
             lower.endsWith(".apkm") || lower.endsWith(".obb")
     }
 
+    /**
+     * Whether a file found deep inside storage is worth reviewing. Being old isn't enough there:
+     * apps keep countless small settings, saves and thumbnails in their folders, which would bury
+     * the list and be swept up by Select All.
+     */
+    fun isWorthDeepReview(name: String?, size: Long): Boolean = size >= DEEP_REVIEW_MIN_BYTES || isInstaller(name)
+
     /** Plain APKs, the only installer format Android can read the package and version from. */
     fun isApk(name: String?): Boolean = name?.lowercase()?.endsWith(".apk") == true
 
@@ -373,6 +382,7 @@ object FileClassifier {
 
     const val STALE_INCOMPLETE_DAYS = 7L
     const val SETTLED_HOURS = 24L
+    const val DEEP_REVIEW_MIN_BYTES = 1L * 1024 * 1024
 }
 
 /**
@@ -401,6 +411,16 @@ object FileIdentity {
 
     /** Shared storage ignores case, so paths are compared without it. */
     fun ofPath(path: String): String = path.trimEnd('/').lowercase()
+
+    /** The storage volume (internal storage or one drive) that the file with this [identity] is on. */
+    fun volumeOf(identity: String): String {
+        val parts = identity.split('/')
+        return when {
+            !identity.startsWith("/storage/") -> parts.first()
+            parts[2] == "emulated" -> parts.take(4).joinToString("/")
+            else -> parts.take(3).joinToString("/")
+        }
+    }
 }
 
 /** Which parts of a file are hashed to compare content without reading all of it. */
@@ -718,9 +738,10 @@ class TeeVRepository(private val context: Context) {
     /**
      * Files directly inside the public storage roots, read directly (works where the app has
      * legacy or all-files access), plus every file in the folders granted through the Storage
-     * Access Framework. [includeDrives] adds the same places on connected USB and SD drives.
+     * Access Framework. [deep] adds connected USB and SD drives and, on every volume, the files
+     * in all other folders that are worth reviewing.
      */
-    private fun scannableFiles(includeDrives: Boolean): List<FileSummary> {
+    private suspend fun scannableFiles(deep: Boolean): List<FileSummary> {
         // Every listed file is offered for deletion, so the shared-storage roots are only walked
         // when the app can really delete there: all-files access, or the legacy read+write pair.
         // With read access alone they used to be listed and their deletion silently failed.
@@ -730,7 +751,7 @@ class TeeVRepository(private val context: Context) {
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES))
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES))
                 add(Environment.getExternalStorageDirectory())
-                if (includeDrives) {
+                if (deep) {
                     connectedDrives().map { File(it.path) }.forEach { drive ->
                         add(File(drive, Environment.DIRECTORY_DOWNLOADS))
                         add(File(drive, Environment.DIRECTORY_MOVIES))
@@ -744,23 +765,63 @@ class TeeVRepository(private val context: Context) {
         }
 
         val publicFiles = publicRoots.distinct().flatMap { root ->
-            root.listFiles().orEmpty().filter { it.isFile }.map { file ->
-                FileIdentity.ofPath(file.path) to
-                    FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
-            }
+            root.listFiles().orEmpty().filter { it.isFile }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+        }
+        val deepFiles = if (deep) {
+            allVolumeFiles().filter { (_, file) -> FileClassifier.isWorthDeepReview(file.name, file.size) }
+        } else {
+            emptyList()
         }
 
         // Folders the user granted through the Storage Access Framework; entries here are deletable.
         val safFiles = grantedSafFiles().map { it.identity to it.toSummary() }
 
-        return (publicFiles + safFiles).distinctBy { it.first }.map { it.second }
+        return (publicFiles + safFiles + deepFiles).distinctBy { it.first }.map { it.second }
+    }
+
+    private fun summaryOf(file: File) =
+        FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
+
+    /**
+     * Every file on internal storage and connected drives with its [FileIdentity]; empty without
+     * full access, since nothing found could be deleted.
+     */
+    private suspend fun allVolumeFiles(): List<Pair<String, FileSummary>> {
+        if (!hasFullStorageAccess()) return emptyList()
+        val roots = listOf(Environment.getExternalStorageDirectory()) + connectedDrives().map { File(it.path) }
+        return roots.flatMap { volumeFiles(it) }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+    }
+
+    /**
+     * Files anywhere under a volume's [root], nearest first. Left out are `Android/` (other apps'
+     * private folders), hidden folders (app state, thumbnails and trash, which the sweep handles)
+     * and linked folders. Stops after [MAX_VOLUME_NODES] entries, and as soon as the scan is
+     * cancelled, because every return to the app starts a new one.
+     */
+    internal suspend fun volumeFiles(root: File): List<File> {
+        val files = mutableListOf<File>()
+        val queue = ArrayDeque<File>().apply { add(root) }
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_VOLUME_NODES) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            for (entry in dir.listFiles().orEmpty()) {
+                if (++visited > MAX_VOLUME_NODES) break
+                when {
+                    !entry.isDirectory -> files.add(entry)
+                    entry.name.startsWith(".") || (dir == root && isAndroidFolder(entry)) || isSymlink(entry) -> Unit
+                    else -> queue.add(entry)
+                }
+            }
+        }
+        return files
     }
 
     suspend fun scanLargeFiles(): List<FileSummary> = withContext(Dispatchers.IO) {
         val filter = getFileFilter()
         val now = System.currentTimeMillis()
 
-        scannableFiles(includeDrives = true)
+        scannableFiles(deep = true)
             .mapNotNull { file ->
                 // APKs are checked against installed apps even when the filter wouldn't list them,
                 // so a redundant installer always shows up under "Already installed".
@@ -1048,23 +1109,30 @@ class TeeVRepository(private val context: Context) {
     }
 
     /**
-     * Finds groups of files that look identical, within the folders the user granted.
+     * Finds groups of files that look identical, in the folders the user granted and, with full
+     * access, everywhere on internal storage and connected drives. Copies only count within one
+     * volume, so a backup kept on a drive is never offered as an extra of the original.
      * Files are grouped by exact size and then by a content fingerprint (see [fileFingerprint]).
      * Deletion is always user-confirmed.
      */
     suspend fun scanDuplicates(): List<DuplicateGroup> = withContext(Dispatchers.IO) {
-        val sameSize = grantedSafFiles()
-            .filter { it.size >= MIN_DUPLICATE_BYTES }
-            .map { it.toSummary() }
-            .groupBy { it.size }
+        val candidates = (grantedSafFiles().map { it.identity to it.toSummary() } + allVolumeFiles())
+            .distinctBy { it.first }
+            .filter { (_, file) -> file.size >= MIN_DUPLICATE_BYTES }
+        val sameSize = candidates
+            .groupBy { (identity, file) -> FileIdentity.volumeOf(identity) to file.size }
             .values
             .filter { it.size > 1 }
             .flatten()
 
         val fingerprintGate = Semaphore(FINGERPRINT_CONCURRENCY)
         val fingerprinted = coroutineScope {
-            sameSize.map { file ->
-                async { fingerprintGate.withPermit { fileFingerprint(file)?.let { (file.size to it) to file } } }
+            sameSize.map { (identity, file) ->
+                async {
+                    fingerprintGate.withPermit {
+                        fileFingerprint(file)?.let { Triple(FileIdentity.volumeOf(identity), file.size, it) to file }
+                    }
+                }
             }.awaitAll()
         }
 
@@ -1261,11 +1329,12 @@ class TeeVRepository(private val context: Context) {
 
     /**
      * Deletes APK installers whose app is already installed at the same or a newer version,
-     * from the places the Files screen scans except USB and SD drives: installers there are often
-     * kept for other devices, so they are only offered for review.
+     * from the granted folders and the top of internal storage, Downloads, Movies and Pictures.
+     * Installers deeper down or on USB and SD drives are often kept on purpose, so they are only
+     * offered for review in Files.
      */
     suspend fun removeInstalledApks(): CleanupResult = withContext(Dispatchers.IO) {
-        val redundant = scannableFiles(includeDrives = false).filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
+        val redundant = scannableFiles(deep = false).filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
         deleteFiles(redundant)
     }
 
@@ -1530,6 +1599,9 @@ class TeeVRepository(private val context: Context) {
 
         /** Any non-folder type; walked files only need to be told apart from folders. */
         private const val FILE_MIME_TYPE = "application/octet-stream"
+
+        /** Upper bound on entries listed per volume when Files and Duplicates look everywhere. */
+        private const val MAX_VOLUME_NODES = 50_000
 
         /** Upper bound on entries the device-wide clean visits, so a huge drive can't run forever. */
         private const val MAX_DEVICE_NODES = 100_000

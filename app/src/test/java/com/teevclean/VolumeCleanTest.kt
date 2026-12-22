@@ -3,6 +3,7 @@ package com.teevclean
 import android.content.Context
 import io.mockk.mockk
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +41,16 @@ class VolumeCleanTest {
         junk.forEach { assertFalse(it.path, it.exists()) }
         kept.forEach { assertTrue(it.path, it.exists()) }
         assertTrue("empty folders stay", File(drive.root, "Empty").exists())
+    }
+
+    @Test
+    fun `deep scan finds nested files but skips app data hidden and linked folders`() = runBlocking {
+        val found = setOf(file("top.mkv"), file("Films/Series/S1/e1.mkv"), file("Films/Android/kept.mkv"))
+        file("Android/data/app/x.mkv")
+        file(".cache/y.mkv")
+        java.nio.file.Files.createSymbolicLink(File(drive.root, "Loop").toPath(), drive.root.toPath())
+
+        assertEquals(found, repository.volumeFiles(drive.root).toSet())
     }
 
     @Test
