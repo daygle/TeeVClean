@@ -71,19 +71,21 @@ class ScreenshotRenderTest {
         every { repository.getCleanupLog() } returns emptyList()
         every { repository.getLastAutomaticRun() } returns renderTime - TimeUnit.DAYS.toMillis(2)
         every { repository.getScheduleMinuteOfDay() } returns 3 * 60
+        every { repository.isStorageAlertOn() } returns true
         every { repository.getFileFilter() } returns FileFilter()
         every { repository.hasFullStorageAccess() } returns true
         // Usage access granted, so Applications shows real sizes and last-used dates (as it does
         // for a user who enabled it) instead of the onboarding card.
-        every { repository.readAccess() } returns AccessState(usage = true, allFiles = true, folders = true)
+        every { repository.readAccess() } returns AccessState(usage = true, allFiles = true, folders = true, notifications = true)
         coEvery { repository.unreachableFolders(any()) } returns emptySet()
+        coEvery { repository.removableDrives() } returns emptyList()
         coEvery { repository.readStorage() } returns
             StorageSummary(used = 26_400_000_000L, total = 34_359_738_368L)
         coEvery { repository.getNextScheduledRun(any()) } returns null
         coEvery { repository.loadApps() } returns listOf(
             AppSummary("Kodi", "org.xbmc.kodi", 1_640L * mb, renderTime - TimeUnit.DAYS.toMillis(1)),
-            AppSummary("YouTube", "com.google.android.youtube.tv", 1_210L * mb, renderTime - TimeUnit.HOURS.toMillis(2)),
-            AppSummary("Netflix", "com.netflix.ninja", 890L * mb, renderTime - TimeUnit.HOURS.toMillis(5)),
+            AppSummary("YouTube", "com.google.android.youtube.tv", 1_210L * mb, renderTime - TimeUnit.HOURS.toMillis(2), preinstalled = true),
+            AppSummary("Netflix", "com.netflix.ninja", 890L * mb, renderTime - TimeUnit.HOURS.toMillis(5), preinstalled = true),
             AppSummary("Prime Video", "com.amazon.amazonvideo.livingroom", 640L * mb, renderTime - TimeUnit.DAYS.toMillis(3)),
             AppSummary("Disney+", "com.disney.disneyplus", 512L * mb, renderTime - TimeUnit.DAYS.toMillis(100)),
             AppSummary("Plex", "com.plexapp.android", 380L * mb, renderTime - TimeUnit.DAYS.toMillis(140)),
@@ -106,6 +108,7 @@ class ScreenshotRenderTest {
                 onRequestStorageAccess = {},
                 onRequestFullAccess = {},
                 onAddFolder = {},
+                onEnableStorageAlert = {},
                 onClearAllCaches = { _ -> },
                 now = { renderTime },
             )

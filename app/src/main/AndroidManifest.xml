@@ -16,6 +16,11 @@
     <!-- User-granted special access used to display optional last-used app data. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
+    <!-- Only asked for when the low storage alert is turned on. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Without it, Android 9+ closes the uninstall prompt as soon as it opens, with no error. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
     <!-- Fallback storage access for devices without all-files access or a usable folder picker:
          shared storage is listed and deleted through the legacy permissions. WRITE stops at API 29,
          after which MANAGE_EXTERNAL_STORAGE takes over. -->

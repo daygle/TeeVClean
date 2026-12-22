@@ -19,6 +19,7 @@ class CleanupWorker(
         val options = ScheduleOptions(
             sweepFolders = inputData.getBoolean(TeeVRepository.INCLUDE_SWEEP, false),
             sweepDevice = inputData.getBoolean(TeeVRepository.INCLUDE_DEVICE_SWEEP, false),
+            sweepDrives = inputData.getBoolean(TeeVRepository.INCLUDE_DRIVE_SWEEP, false),
             installedApks = inputData.getBoolean(TeeVRepository.INCLUDE_INSTALLED_APKS, false),
             trash = inputData.getBoolean(TeeVRepository.INCLUDE_TRASH, false),
         )

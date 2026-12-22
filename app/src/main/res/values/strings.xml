@@ -51,10 +51,10 @@
 
 
     <string name="large_files_desc">Review your downloads and media files. Unknown files are never deleted automatically.</string>
-    <string name="no_large_files">No files were found in the accessible Downloads and media folders.</string>
+    <string name="no_large_files">No files matched. Allow All Files Access in Settings to look through all storage, or change the filters.</string>
     <string name="folder_access_disclaimer">Folder access uses Android\'s Storage Access Framework. You stay in control of the location.</string>
 
-    <string name="app_review_desc">Apps are sorted by storage used. Without usage access, sizes cover the installed app only and last-used dates are unavailable.</string>
+    <string name="app_review_desc">Apps are sorted by storage used, including ones that came with the TV. Without usage access, sizes cover the installed app only and last-used dates are unavailable.</string>
     <string name="app_review_cache_hint">To clear another app\'s cache, open it here, then choose Storage &#8250; Clear cache. Android does not allow apps to clear each other\'s caches directly.</string>
     <string name="usage_hint_title">Show Last-Used Dates</string>
     <string name="usage_hint_desc">Grant Usage Access to see when each app was last opened. App sizes and cache guidance work without it.</string>
@@ -92,7 +92,12 @@
     <string name="cancel">Cancel</string>
 
     <string name="schedule_clean_sweep">Junk Files (Custom Folders)</string>
-    <string name="schedule_clean_device_sweep">Junk Files (All Storage)</string>
+    <string name="schedule_clean_device_sweep">Junk Files (Internal Storage)</string>
+    <string name="schedule_clean_drive_sweep">Junk Files (USB/SD Drives)</string>
+    <string name="drive_sweep_hint">The USB/SD option also empties trash folders left there by other computers.</string>
+    <string name="internal_storage">Internal Storage</string>
+    <string name="folder_browser_volumes">Internal storage and connected drives</string>
+    <string name="drive_free">%1$s Free</string>
     <string name="schedule_clean_installed_apks">Installers (Already Installed)</string>
     <string name="schedule_clean_trash">Trash</string>
 
@@ -115,9 +120,9 @@
     <string name="settings_storage_access">Folder Access</string>
     <string name="settings_storage_access_desc">Required to scan custom folders for large and duplicate files.</string>
     <string name="settings_all_files_access">All Files Access</string>
-    <string name="settings_all_files_access_desc">Required to sweep junk and trash across all storage, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
+    <string name="settings_all_files_access_desc">Required to look for large and duplicate files everywhere, sweep junk and trash across internal storage and USB or SD drives, remove leftover installers anywhere, and clear every app\'s cache at once.</string>
     <string name="settings_scanned_folders">Custom Folders</string>
-    <string name="settings_scanned_folders_desc">Folders added for downloads, media and duplicate scanning. Add the folders you want scanned here.</string>
+    <string name="settings_scanned_folders_desc">Folders to sweep for junk, and to scan for large and duplicate files when All Files Access is off.</string>
     <string name="settings_no_folders">No custom folders added yet.</string>
     <string name="settings_privacy_policy">Privacy Policy</string>
     <string name="settings_about">About TeeVClean</string>
@@ -163,6 +168,13 @@
         <item quantity="other">Freed %1$s across %2$d items.</item>
     </plurals>
 
+    <string name="cleanup_not_deleted">Nothing Deleted</string>
+    <plurals name="cleanup_failed">
+        <item quantity="one">%1$d file was not deleted. It may have changed, be in use, or be on a drive that isn\'t connected.</item>
+        <item quantity="other">%1$d files were not deleted. They may have changed, be in use, or be on a drive that isn\'t connected.</item>
+    </plurals>
+    <string name="add_folder_first">Add a folder first - this only covers the folders you choose.</string>
+
     <string name="filter_installers">Installers</string>
     <string name="filter_already_installed">Already Installed</string>
     <string name="installed_suffix">%1$s · App Already Installed</string>
@@ -175,6 +187,7 @@
         <item quantity="other">%1$d files (%2$s) will be permanently deleted. This cannot be undone.</item>
     </plurals>
 
+    <string name="preinstalled">Preinstalled</string>
     <string name="rarely_used_title">Rarely Used (90+ Days)</string>
     <string name="rarely_used_desc">Apps you haven\'t opened in over 3 months. Uninstall to reclaim space.</string>
     <string name="not_used_recently">Not Used in 6 Months</string>
@@ -182,9 +195,10 @@
     <string name="uninstall">Uninstall</string>
 
     <string name="duplicates">Duplicates</string>
-    <string name="duplicates_desc">Files that look identical in the folders you added. The newest copy is kept.</string>
+    <string name="duplicates_desc">Files that look identical on the same drive. The newest copy is kept.</string>
     <string name="action_scan">Scan</string>
-    <string name="no_duplicates">No duplicate files found in your added folders.</string>
+    <string name="no_duplicates">No duplicate files found.</string>
+    <string name="duplicates_no_folders">Nothing to scan yet. In Settings, allow All Files Access or add a custom folder.</string>
     <string name="rescan">Rescan</string>
     <plurals name="duplicate_group">
         <item quantity="one">%1$d Copy · %2$s Each</item>
@@ -193,6 +207,41 @@
     <plurals name="delete_extras">
         <item quantity="one">Delete %1$d Extra Copy</item>
         <item quantity="other">Delete %1$d Extra Copies</item>
+    </plurals>
+    <string name="old_items">Old Captures &amp; Empty Folders</string>
+    <string name="old_items_card_desc">Review screenshots and screen recordings over 30 days old, and folders with nothing in them.</string>
+    <string name="old_items_desc">Screenshots and recordings over 30 days old, and folders with no files. Apps create their folders again if they need them.</string>
+    <string name="old_items_needs_access">TeeVClean needs All Files Access to find old screenshots, recordings and empty folders.</string>
+    <string name="no_old_items">No old captures or empty folders found.</string>
+    <string name="old_captures">Old Screenshots &amp; Recordings</string>
+    <string name="empty_folders">Empty Folders</string>
+    <string name="empty">Empty</string>
+    <string name="confirm_delete_old_items">Delete Selected Items?</string>
+    <plurals name="confirm_delete_empty_folders">
+        <item quantity="one">%1$d empty folder will be removed.</item>
+        <item quantity="other">%1$d empty folders will be removed.</item>
+    </plurals>
+
+    <string name="storage_alert">Low Storage Alert</string>
+    <string name="storage_alert_desc">Get a notification when more than %1$d%% of internal storage is used. Checked a few times a day; nothing is deleted.</string>
+    <string name="storage_alert_on">On</string>
+    <string name="storage_alert_blocked">On, but Android is blocking notifications</string>
+    <string name="storage_alert_allow">Allow notifications for TeeVClean, then turn the alert on here.</string>
+    <string name="storage_alert_allow_btn">Allow</string>
+    <string name="storage_alert_title">Storage Is Running Low</string>
+    <string name="storage_alert_text">%1$s free. Open TeeVClean to make room.</string>
+    <string name="turn_on">Turn On</string>
+    <string name="turn_off">Turn Off</string>
+
+    <string name="leftovers">App Leftovers</string>
+    <string name="leftovers_card_desc">Review folders left behind by apps you have uninstalled.</string>
+    <string name="leftovers_desc">Folders from apps that are no longer installed. They can hold game saves or settings, and on a USB drive may belong to another device.</string>
+    <string name="leftovers_needs_access">TeeVClean needs All Files Access to find folders left behind by uninstalled apps.</string>
+    <string name="no_leftovers">No leftover app folders found.</string>
+    <string name="confirm_delete_leftovers">Delete Leftover Folders?</string>
+    <plurals name="confirm_delete_leftovers_desc">
+        <item quantity="one">%1$d folder (%2$s) and everything in it, including any saves or settings, will be permanently deleted. This cannot be undone.</item>
+        <item quantity="other">%1$d folders (%2$s) and everything in them, including any saves or settings, will be permanently deleted. This cannot be undone.</item>
     </plurals>
     <string name="storage_breakdown">Storage</string>
     <string name="storage_breakdown_desc">See what is using space on your TV: applications, the system, and how much space is free.</string>

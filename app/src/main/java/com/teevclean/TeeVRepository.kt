@@ -30,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -62,7 +64,25 @@ data class AppSummary(
     val size: Long,
     val lastUsed: Long,
     val installedAt: Long = 0L,
-)
+    /** Came with the TV. Android can clear or disable it, but not fully uninstall it. */
+    val preinstalled: Boolean = false,
+) {
+    companion object {
+        /**
+         * Whether an installed app is worth showing: everything the user installed, plus
+         * preinstalled apps that can be opened, such as streaming apps shipped with the TV.
+         * System parts with nothing to open are left out, as there is nothing to do about them.
+         */
+        fun isListed(preinstalled: Boolean, launchable: Boolean, ownPackage: Boolean): Boolean =
+            !ownPackage && (!preinstalled || launchable)
+    }
+}
+
+/** Old screenshots and screen recordings, and folders with no files in them, for review. */
+data class OldItems(val captures: List<FileSummary> = emptyList(), val emptyFolders: List<String> = emptyList())
+
+/** A connected USB or SD drive; [path] is its root folder, e.g. `/storage/1234-ABCD`. */
+data class DriveSummary(val name: String, val path: String, val storage: StorageSummary)
 
 /** The special access TeeVClean has been granted, read together so the UI can observe it. */
 data class AccessState(
@@ -72,6 +92,8 @@ data class AccessState(
     val allFiles: Boolean = false,
     /** At least one folder granted through the system picker, or all-files access. */
     val folders: Boolean = false,
+    /** Whether Android lets TeeVClean show notifications, which the low storage alert needs. */
+    val notifications: Boolean = false,
 )
 
 /**
@@ -91,8 +113,11 @@ data class FileSummary(
     val alreadyInstalled: Boolean = false,
 )
 
-/** Outcome of a cleanup action, so the UI can report what was actually removed. */
-data class CleanupResult(val freedBytes: Long, val itemsRemoved: Int)
+/**
+ * Outcome of a cleanup action, so the UI can report what was actually removed. [itemsFailed]
+ * counts files the user chose that could not be deleted.
+ */
+data class CleanupResult(val freedBytes: Long, val itemsRemoved: Int, val itemsFailed: Int = 0)
 
 /**
  * A set of files that appear to be identical. [files] is ordered newest-first; keeping the
@@ -160,21 +185,28 @@ data class ScheduleOptions(
     val appCaches: Boolean = false,
     /** Temp/log sweep of the folders added in Settings. */
     val sweepFolders: Boolean = false,
-    /** The same sweep across all shared device storage (needs all-files access). */
+    /** The same sweep across the TV's internal shared storage (needs all-files access). */
     val sweepDevice: Boolean = false,
+    /**
+     * The same sweep across connected USB and SD drives. Its own choice, never implied by
+     * [sweepDevice]: drives are shared with other computers, whose trash folders it empties.
+     */
+    val sweepDrives: Boolean = false,
     /** Installers for apps already installed at the same or a newer version. */
     val installedApks: Boolean = false,
     /** Media waiting in Android's trash (Android 11+, needs all-files access). */
     val trash: Boolean = false,
 )
 
-/** A device-storage breakdown. [systemAndOtherBytes] is what used space isn't attributed to user apps. */
+/** A device-storage breakdown. [systemAndOtherBytes] is what used space isn't attributed to listed apps. */
 data class StorageBreakdown(
     val totalBytes: Long,
     val freeBytes: Long,
     val appsBytes: Long,
     val appCacheBytes: Long,
     val appDataKnown: Boolean,
+    /** Connected USB and SD drives, separate from the internal figures above. */
+    val drives: List<DriveSummary> = emptyList(),
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
     val systemAndOtherBytes: Long get() = (usedBytes - appsBytes).coerceAtLeast(0)
@@ -189,10 +221,13 @@ enum class CleanupKind {
     APP_CACHES,
     SWEEP_FOLDERS,
     SWEEP_DEVICE,
+    SWEEP_DRIVES,
     INSTALLERS,
     TRASH,
     FILES,
     DUPLICATES,
+    LEFTOVERS,
+    OLD_ITEMS,
 }
 
 /**
@@ -272,7 +307,13 @@ object FileClassifier {
         val lower = name?.lowercase() ?: return false
         return lower.endsWith(".tmp") || lower.endsWith(".temp") || lower.endsWith(".log") ||
             lower == ".ds_store" || lower == "thumbs.db" || lower.endsWith(".thumbnails") ||
-            lower.endsWith(".part") || lower.endsWith(".partial") ||
+            isPartialDownload(lower)
+    }
+
+    /** Partial downloads from browsers and downloaders; only junk once nothing is writing them. */
+    fun isPartialDownload(name: String?): Boolean {
+        val lower = name?.lowercase() ?: return false
+        return lower.endsWith(".part") || lower.endsWith(".partial") ||
             lower.endsWith(".crdownload") || lower.endsWith(".download")
     }
 
@@ -306,9 +347,10 @@ object FileClassifier {
         return modified > 0 && modified < now - TimeUnit.DAYS.toMillis(STALE_INCOMPLETE_DAYS)
     }
 
-    /** Every file rule the temp-file sweep applies. */
+    /** Every file rule the temp-file sweep applies. A partial download must have settled first. */
     fun isSweepableFile(name: String?, modified: Long, now: Long): Boolean =
-        isJunk(name) || isForeignMetadata(name) || isStaleIncompleteDownload(name, modified, now)
+        (isJunk(name) && (!isPartialDownload(name) || hasSettled(modified, now))) ||
+            isForeignMetadata(name) || isStaleIncompleteDownload(name, modified, now)
 
     /**
      * Media in Android's trash (Android 11+), stored as `.trashed-<expiry>-<name>` until Android
@@ -331,6 +373,13 @@ object FileClassifier {
             lower.endsWith(".apkm") || lower.endsWith(".obb")
     }
 
+    /**
+     * Whether a file found deep inside storage is worth reviewing. Being old isn't enough there:
+     * apps keep countless small settings, saves and thumbnails in their folders, which would bury
+     * the list and be swept up by Select All.
+     */
+    fun isWorthDeepReview(name: String?, size: Long): Boolean = size >= DEEP_REVIEW_MIN_BYTES || isInstaller(name)
+
     /** Plain APKs, the only installer format Android can read the package and version from. */
     fun isApk(name: String?): Boolean = name?.lowercase()?.endsWith(".apk") == true
 
@@ -338,8 +387,95 @@ object FileClassifier {
     fun isInstallerRedundant(archiveVersion: Long, installedVersion: Long?): Boolean =
         installedVersion != null && installedVersion >= archiveVersion
 
+    /**
+     * A screenshot or screen recording, going by its name or the folder it is in, that is more
+     * than [OLD_CAPTURE_DAYS] old. An unknown date (0) never counts as old.
+     */
+    fun isOldCapture(name: String, folder: String, modified: Long, now: Long): Boolean {
+        if (name.substringAfterLast('.', "").lowercase() !in CAPTURE_TYPES) return false
+        if (modified <= 0 || modified >= now - TimeUnit.DAYS.toMillis(OLD_CAPTURE_DAYS)) return false
+        fun simplify(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+        return simplify(folder) in CAPTURE_FOLDERS || CAPTURE_NAMES.any { simplify(name).startsWith(it) }
+    }
+
+    /** Folders Android creates at the top of storage and expects to find, even when empty. */
+    fun isStandardFolder(name: String): Boolean = name.lowercase() in STANDARD_FOLDERS
+
+    private val CAPTURE_TYPES = setOf("png", "jpg", "jpeg", "webp", "mp4", "mkv", "webm")
+    private val CAPTURE_NAMES = listOf("screenshot", "screenrecord")
+    private val CAPTURE_FOLDERS =
+        setOf("screenshot", "screenshots", "screenrecord", "screenrecords", "screenrecorder", "screenrecording", "screenrecordings")
+    private val STANDARD_FOLDERS = setOf(
+        "android", "alarms", "audiobooks", "dcim", "documents", "download", "movies", "music",
+        "notifications", "pictures", "podcasts", "recordings", "ringtones", "lost.dir",
+    )
+
+    const val OLD_CAPTURE_DAYS = 30L
     const val STALE_INCOMPLETE_DAYS = 7L
     const val SETTLED_HOURS = 24L
+    const val DEEP_REVIEW_MIN_BYTES = 1L * 1024 * 1024
+}
+
+/**
+ * One identity per physical file. The same folder can be reached as a system-picker document
+ * (`content://`) and as a plain path (`file://`), and a file listed under both would look like
+ * its own duplicate - deleting the "extra" would then delete the only copy.
+ */
+object FileIdentity {
+    private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
+    private const val DOWNLOADS = "com.android.providers.downloads.documents"
+    private const val RAW_PREFIX = "raw:"
+
+    /** Identity of a document; [primaryRoot] is the path of internal shared storage. */
+    fun ofDocument(authority: String?, documentId: String, primaryRoot: String): String {
+        val path = when {
+            authority == EXTERNAL_STORAGE && ':' in documentId -> {
+                val volume = documentId.substringBefore(':')
+                val root = if (volume == "primary") primaryRoot else "/storage/$volume"
+                "$root/${documentId.substringAfter(':')}"
+            }
+            authority == DOWNLOADS && documentId.startsWith(RAW_PREFIX) -> documentId.removePrefix(RAW_PREFIX)
+            else -> return "$authority/$documentId"
+        }
+        return ofPath(path)
+    }
+
+    /** Shared storage ignores case, so paths are compared without it. */
+    fun ofPath(path: String): String = path.trimEnd('/').lowercase()
+
+    /** The storage volume (internal storage or one drive) that the file with this [identity] is on. */
+    fun volumeOf(identity: String): String {
+        val parts = identity.split('/')
+        return when {
+            !identity.startsWith("/storage/") -> parts.first()
+            parts[2] == "emulated" -> parts.take(4).joinToString("/")
+            else -> parts.take(3).joinToString("/")
+        }
+    }
+}
+
+/** Which parts of a file are hashed to compare content without reading all of it. */
+object FingerprintRanges {
+    private const val EDGE_BYTES = 1L * 1024 * 1024
+    private const val MIDDLE_SAMPLES = 32
+    private const val MIDDLE_SAMPLE_BYTES = 64L * 1024
+
+    /**
+     * (start, length) pairs: all of a small file, otherwise both ends plus samples spread evenly
+     * between them. The ends alone are not enough: a download client reserves the full size and
+     * often fetches the first and last pieces first, so a half-finished video would match the
+     * finished one.
+     */
+    fun of(size: Long): List<Pair<Long, Long>> {
+        val sampled = 2 * EDGE_BYTES + MIDDLE_SAMPLES * MIDDLE_SAMPLE_BYTES
+        if (size <= sampled) return listOf(0L to size)
+        val step = (size - 2 * EDGE_BYTES - MIDDLE_SAMPLE_BYTES) / (MIDDLE_SAMPLES - 1)
+        return buildList {
+            add(0L to EDGE_BYTES)
+            repeat(MIDDLE_SAMPLES) { add(EDGE_BYTES + it * step to MIDDLE_SAMPLE_BYTES) }
+            add(size - EDGE_BYTES to EDGE_BYTES)
+        }
+    }
 }
 
 class TeeVRepository(private val context: Context) {
@@ -434,7 +570,12 @@ class TeeVRepository(private val context: Context) {
         } catch (_: Exception) {
             false
         }
-        return AccessState(usage = hasUsageAccess(), allFiles = allFiles, folders = folders)
+        return AccessState(
+            usage = hasUsageAccess(),
+            allFiles = allFiles,
+            folders = folders,
+            notifications = StorageAlertNotifier(context).isAllowed(),
+        )
     }
 
     /** Total and available bytes of the data partition. */
@@ -443,15 +584,53 @@ class TeeVRepository(private val context: Context) {
         return stat.totalBytes to stat.availableBytes
     }
 
+    /**
+     * Connected USB and SD drives TeeVClean can clean. Android 11+ only: all-files access covers
+     * them there, while older versions allow direct writes to internal storage alone. Read-only
+     * drives are left out, as nothing on them could be deleted.
+     */
+    suspend fun removableDrives(): List<DriveSummary> = withContext(Dispatchers.IO) { connectedDrives() }
+
+    private fun connectedDrives(): List<DriveSummary> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !hasFullStorageAccess()) return emptyList()
+        val volumes = context.getSystemService(StorageManager::class.java)?.storageVolumes.orEmpty()
+        return volumes.mapNotNull { volume ->
+            val root = volume.directory
+            if (volume.isPrimary || volume.state != Environment.MEDIA_MOUNTED || root == null || !root.canRead()) {
+                return@mapNotNull null
+            }
+            try {
+                val stat = StatFs(root.path)
+                val used = (stat.totalBytes - stat.availableBytes).coerceAtLeast(0L)
+                DriveSummary(volume.getDescription(context), root.path, StorageSummary(used, stat.totalBytes))
+            } catch (_: IllegalArgumentException) {
+                // Unplugged since it was listed.
+                null
+            }
+        }
+    }
+
     suspend fun readStorage(): StorageSummary = withContext(Dispatchers.IO) {
         val (total, free) = dataPartitionSpace()
         StorageSummary((total - free).coerceIn(0L, total), total)
     }
 
-    /** Installed apps the user can remove, excluding system apps and TeeVClean itself. */
-    private fun userApps(): List<ApplicationInfo> =
-        context.packageManager.getInstalledApplications(0)
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
+    private fun isPreinstalled(app: ApplicationInfo): Boolean = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+
+    /** Packages with an entry on the TV home screen or in a regular launcher. */
+    private fun launchablePackages(): Set<String> =
+        listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER).flatMapTo(mutableSetOf()) { category ->
+            context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+                .map { it.activityInfo.packageName }
+        }
+
+    /** The apps shown in Applications and counted in Storage; see [AppSummary.isListed]. */
+    private fun listedApps(): List<ApplicationInfo> {
+        val launchable = launchablePackages()
+        return context.packageManager.getInstalledApplications(0).filter {
+            AppSummary.isListed(isPreinstalled(it), it.packageName in launchable, it.packageName == context.packageName)
+        }
+    }
 
     private fun storageStatsManager(): StorageStatsManager? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -478,16 +657,16 @@ class TeeVRepository(private val context: Context) {
     }
 
     /**
-     * Breaks device storage into user-app usage (with its cache subtotal) and everything else.
+     * Breaks device storage into app usage (with its cache subtotal) and everything else.
      * App attribution needs usage access + API 26; without it [StorageBreakdown.appDataKnown] is
      * false and only total/free are meaningful.
      */
     suspend fun storageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
         val (total, free) = dataPartitionSpace()
         val statsManager = storageStatsManager()
-            ?: return@withContext StorageBreakdown(total, free, 0L, 0L, false)
+            ?: return@withContext StorageBreakdown(total, free, 0L, 0L, false, connectedDrives())
 
-        val apps = userApps()
+        val apps = listedApps()
         val perApp = coroutineScope {
             apps.map { app -> async { packageBytes(statsManager, app.packageName) } }.awaitAll()
         }.filterNotNull()
@@ -499,6 +678,7 @@ class TeeVRepository(private val context: Context) {
             appCacheBytes = perApp.sumOf { it.cache },
             // Every query fails without usage access; report that instead of a misleading 0 B.
             appDataKnown = perApp.isNotEmpty() || apps.isEmpty(),
+            drives = connectedDrives(),
         )
     }
 
@@ -594,9 +774,10 @@ class TeeVRepository(private val context: Context) {
     /**
      * Files directly inside the public storage roots, read directly (works where the app has
      * legacy or all-files access), plus every file in the folders granted through the Storage
-     * Access Framework.
+     * Access Framework. [deep] adds connected USB and SD drives and, on every volume, the files
+     * in all other folders that are worth reviewing.
      */
-    private fun scannableFiles(): List<FileSummary> {
+    private suspend fun scannableFiles(deep: Boolean): List<FileSummary> {
         // Every listed file is offered for deletion, so the shared-storage roots are only walked
         // when the app can really delete there: all-files access, or the legacy read+write pair.
         // With read access alone they used to be listed and their deletion silently failed.
@@ -606,28 +787,214 @@ class TeeVRepository(private val context: Context) {
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES))
                 add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES))
                 add(Environment.getExternalStorageDirectory())
+                if (deep) {
+                    connectedDrives().map { File(it.path) }.forEach { drive ->
+                        add(File(drive, Environment.DIRECTORY_DOWNLOADS))
+                        add(File(drive, Environment.DIRECTORY_MOVIES))
+                        add(File(drive, Environment.DIRECTORY_PICTURES))
+                        add(drive)
+                    }
+                }
             }
         } else {
             emptyList()
         }
 
         val publicFiles = publicRoots.distinct().flatMap { root ->
-            root.listFiles().orEmpty().filter { it.isFile }.map { file ->
-                FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
-            }
+            root.listFiles().orEmpty().filter { it.isFile }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+        }
+        val deepFiles = if (deep) {
+            allVolumeFiles().filter { (_, file) -> FileClassifier.isWorthDeepReview(file.name, file.size) }
+        } else {
+            emptyList()
         }
 
         // Folders the user granted through the Storage Access Framework; entries here are deletable.
-        val safFiles = grantedSafFiles().map { it.toSummary() }
+        val safFiles = grantedSafFiles().map { it.identity to it.toSummary() }
 
-        return (publicFiles + safFiles).distinctBy { it.uri }
+        return (publicFiles + safFiles + deepFiles).distinctBy { it.first }.map { it.second }
+    }
+
+    private fun summaryOf(file: File) =
+        FileSummary(file.name, file.parent.orEmpty(), file.length(), file.lastModified(), Uri.fromFile(file).toString())
+
+    /**
+     * Every file on internal storage and connected drives with its [FileIdentity]; empty without
+     * full access, since nothing found could be deleted.
+     */
+    private suspend fun allVolumeFiles(): List<Pair<String, FileSummary>> {
+        return volumeRoots().flatMap { volumeFiles(it) }.map { FileIdentity.ofPath(it.path) to summaryOf(it) }
+    }
+
+    /** Internal storage and every connected drive; empty without full access. */
+    private fun volumeRoots(): List<File> =
+        if (hasFullStorageAccess()) {
+            listOf(Environment.getExternalStorageDirectory()) + connectedDrives().map { File(it.path) }
+        } else {
+            emptyList()
+        }
+
+    /**
+     * Every app Android has a record of, or null if that can't be trusted. Includes apps installed
+     * only for another user of this TV, archived apps, and ones uninstalled with their data kept:
+     * their folders are still wanted.
+     */
+    private fun knownApps(): KnownApps? {
+        val pm = context.packageManager
+        val apps = pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        // A list without TeeVClean itself is incomplete, and would make every app look uninstalled.
+        if (apps.none { it.packageName == context.packageName }) return null
+        return KnownApps(apps.map { it.packageName }, apps.map { it.loadLabel(pm).toString() })
+    }
+
+    private fun leftoverFolders(): List<Pair<File, String>> {
+        val roots = volumeRoots().ifEmpty { return emptyList() }
+        val known = knownApps() ?: return emptyList()
+        return roots.flatMap { LeftoverRules.find(it, known) }.filterNot { (folder, _) -> isSymlink(folder) }
+    }
+
+    /** Folders left behind by uninstalled apps, largest first. Only ever removed after review. */
+    suspend fun scanLeftovers(): List<LeftoverFolder> = withContext(Dispatchers.IO) {
+        leftoverFolders().map { (folder, app) ->
+            ensureActive()
+            LeftoverFolder(app, folder.path, treeSize(folder))
+        }.sortedByDescending { it.size }
+    }
+
+    /**
+     * Deletes the chosen [folders] with everything in them. Each is checked again first, so one
+     * whose app has been installed since the scan stays.
+     */
+    suspend fun deleteLeftovers(folders: List<LeftoverFolder>): CleanupResult = withContext(Dispatchers.IO) {
+        val stillLeftover = leftoverFolders().mapTo(HashSet()) { (folder, _) -> folder.path }
+        var freed = 0L
+        var removed = 0
+        for (folder in folders.filter { it.path in stillLeftover }) {
+            val file = File(folder.path)
+            val before = treeSize(file)
+            if (deleteTree(file)) {
+                removed++
+                freed += before
+            } else {
+                // Whatever could be deleted is gone, so count it.
+                freed += (before - treeSize(file)).coerceAtLeast(0L)
+            }
+        }
+        CleanupResult(freed, removed, itemsFailed = folders.size - removed)
+    }
+
+    /** Old captures and empty folders on every volume. Only ever removed after review. */
+    suspend fun scanOldItems(): OldItems = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val roots = volumeRoots()
+        val captures = roots.flatMap { volumeFiles(it) }
+            .filter { FileClassifier.isOldCapture(it.name, it.parentFile?.name.orEmpty(), it.lastModified(), now) }
+            .map { summaryOf(it) }
+            .sortedByDescending { it.size }
+        val keep = getCustomFolders().mapNotNullTo(HashSet()) { folderIdentity(it) }
+        OldItems(captures, roots.flatMap { emptyFolders(it, keep, now) }.map { it.path }.sorted())
+    }
+
+    /** Deletes the chosen captures and empty folders. A folder that has gained a file stays. */
+    suspend fun deleteOldItems(items: OldItems): CleanupResult = withContext(Dispatchers.IO) {
+        val files = deleteFiles(items.captures)
+        val folders = items.emptyFolders.count { deleteEmptyFolder(File(it)) }
+        CleanupResult(
+            files.freedBytes,
+            files.itemsRemoved + folders,
+            itemsFailed = files.itemsFailed + items.emptyFolders.size - folders,
+        )
+    }
+
+    private fun folderIdentity(folder: String): String? = try {
+        val uri = folder.toUri()
+        if (uri.scheme == "file") {
+            uri.path?.let { FileIdentity.ofPath(it) }
+        } else {
+            FileIdentity.ofDocument(
+                uri.authority,
+                DocumentsContract.getTreeDocumentId(uri),
+                Environment.getExternalStorageDirectory().path,
+            )
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Folders under [root] holding no files at any depth; for nested ones only the outermost is
+     * returned. Anything uncertain counts as not empty: hidden entries, links, folders that can't
+     * be read or weren't reached, ones changed in the last day, and those in [keep] (identities of
+     * the user's custom folders). Android's standard folders always stay.
+     */
+    internal suspend fun emptyFolders(root: File, keep: Set<String>, now: Long): List<File> {
+        val folders = mutableListOf<File>()
+        val notEmpty = HashSet<File>()
+        val queue = ArrayDeque<File>().apply { add(root) }
+        var visited = 0
+        while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            val entries = if (visited < MAX_VOLUME_NODES) dir.listFiles() else null
+            visited += entries?.size ?: 0
+            if (entries == null || FileIdentity.ofPath(dir.path) in keep || !FileClassifier.hasSettled(dir.lastModified(), now)) {
+                notEmpty += dir
+            }
+            for (entry in entries.orEmpty()) {
+                if (!entry.isDirectory || entry.name.startsWith(".") || (dir == root && isAndroidFolder(entry)) || isSymlink(entry)) {
+                    notEmpty += dir
+                } else {
+                    folders += entry
+                    queue.add(entry)
+                }
+            }
+        }
+        notEmpty += root
+        // Breadth-first order reversed visits children before their parent.
+        for (folder in folders.asReversed()) {
+            if (folder.parentFile == root && FileClassifier.isStandardFolder(folder.name)) notEmpty += folder
+            if (folder in notEmpty) folder.parentFile?.let { notEmpty += it }
+        }
+        return folders.filter { folder -> folder !in notEmpty && folder.parentFile?.let { it in notEmpty } == true }
+    }
+
+    /** Deletes [folder] and the empty folders in it. Never deletes a file: one in the way stops it. */
+    internal fun deleteEmptyFolder(folder: File): Boolean {
+        val entries = folder.listFiles() ?: return false
+        if (entries.any { !it.isDirectory || isSymlink(it) }) return false
+        return entries.all { deleteEmptyFolder(it) } && folder.delete()
+    }
+
+    /**
+     * Files anywhere under a volume's [root], nearest first. Left out are `Android/` (other apps'
+     * private folders), hidden folders (app state, thumbnails and trash, which the sweep handles)
+     * and linked folders. Stops after [MAX_VOLUME_NODES] entries, and as soon as the scan is
+     * cancelled, because every return to the app starts a new one.
+     */
+    internal suspend fun volumeFiles(root: File): List<File> {
+        val files = mutableListOf<File>()
+        val queue = ArrayDeque<File>().apply { add(root) }
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_VOLUME_NODES) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            for (entry in dir.listFiles().orEmpty()) {
+                if (++visited > MAX_VOLUME_NODES) break
+                when {
+                    !entry.isDirectory -> files.add(entry)
+                    entry.name.startsWith(".") || (dir == root && isAndroidFolder(entry)) || isSymlink(entry) -> Unit
+                    else -> queue.add(entry)
+                }
+            }
+        }
+        return files
     }
 
     suspend fun scanLargeFiles(): List<FileSummary> = withContext(Dispatchers.IO) {
         val filter = getFileFilter()
         val now = System.currentTimeMillis()
 
-        scannableFiles()
+        scannableFiles(deep = true)
             .mapNotNull { file ->
                 // APKs are checked against installed apps even when the filter wouldn't list them,
                 // so a redundant installer always shows up under "Already installed".
@@ -714,12 +1081,11 @@ class TeeVRepository(private val context: Context) {
         val mimeType: String?,
         val size: Long,
         val modified: Long,
+        /** Same file reached through overlapping folders, or as both document and path, shares this. */
+        val identity: String,
     ) {
         val isDirectory: Boolean get() = mimeType == Document.MIME_TYPE_DIR
         val isFile: Boolean get() = !isDirectory && !mimeType.isNullOrEmpty()
-
-        /** Same document reached through overlapping trees (a folder and its sub-folder) shares this. */
-        val identity: String get() = "${uri.authority}/$documentId"
 
         fun toSummary() = FileSummary(name, parentName, size, modified, uri.toString())
     }
@@ -745,6 +1111,7 @@ class TeeVRepository(private val context: Context) {
         }
 
         val resolver = context.contentResolver
+        val primaryRoot = Environment.getExternalStorageDirectory().path
         val entries = mutableListOf<SafEntry>()
         val queue = ArrayDeque<Pair<String, String>>()
         queue.add(rootId to documentName(treeUri, rootId).orEmpty())
@@ -769,6 +1136,7 @@ class TeeVRepository(private val context: Context) {
                             mimeType = cursor.getString(2),
                             size = if (cursor.isNull(3)) 0L else cursor.getLong(3),
                             modified = if (cursor.isNull(4)) 0L else cursor.getLong(4),
+                            identity = FileIdentity.ofDocument(treeUri.authority, id, primaryRoot),
                         )
                         entries.add(entry)
                         if (entry.isDirectory) queue.add(id to entry.name)
@@ -802,6 +1170,8 @@ class TeeVRepository(private val context: Context) {
                     break
                 }
                 val isDir = child.isDirectory
+                // Other apps' folders on a whole drive or internal storage: they look empty but are in use.
+                if (isDir && dir == root && isStorageRoot(root) && isAndroidFolder(child)) continue
                 // A linked folder can lead outside the chosen one (or loop), so it is left out.
                 if (isDir && isSymlink(child)) continue
                 entries.add(
@@ -814,6 +1184,7 @@ class TeeVRepository(private val context: Context) {
                         mimeType = if (isDir) Document.MIME_TYPE_DIR else FILE_MIME_TYPE,
                         size = if (isDir) 0L else child.length(),
                         modified = child.lastModified(),
+                        identity = FileIdentity.ofPath(child.path),
                     ),
                 )
                 if (isDir) queue.add(child)
@@ -894,27 +1265,47 @@ class TeeVRepository(private val context: Context) {
                 removed++
             }
         }
-        CleanupResult(freed, removed)
+        CleanupResult(freed, removed, itemsFailed = files.size - removed)
     }
 
     /**
-     * Finds groups of files that look identical, within the folders the user granted.
+     * Deletes every copy in [group] except the first. The kept copy and each extra are read again
+     * just before, because either may have changed since the scan (deleted elsewhere, drive
+     * unplugged, still downloading); an extra that no longer matches a readable kept copy stays.
+     */
+    suspend fun deleteDuplicateExtras(group: DuplicateGroup): CleanupResult = withContext(Dispatchers.IO) {
+        val extras = group.files.drop(1)
+        val kept = group.files.firstOrNull()?.let { fileFingerprint(it) }
+            ?: return@withContext CleanupResult(0, 0, itemsFailed = extras.size)
+        val result = deleteFiles(extras.filter { fileFingerprint(it) == kept })
+        result.copy(itemsFailed = extras.size - result.itemsRemoved)
+    }
+
+    /**
+     * Finds groups of files that look identical, in the folders the user granted and, with full
+     * access, everywhere on internal storage and connected drives. Copies only count within one
+     * volume, so a backup kept on a drive is never offered as an extra of the original.
      * Files are grouped by exact size and then by a content fingerprint (see [fileFingerprint]).
      * Deletion is always user-confirmed.
      */
     suspend fun scanDuplicates(): List<DuplicateGroup> = withContext(Dispatchers.IO) {
-        val sameSize = grantedSafFiles()
-            .filter { it.size >= MIN_DUPLICATE_BYTES }
-            .map { it.toSummary() }
-            .groupBy { it.size }
+        val candidates = (grantedSafFiles().map { it.identity to it.toSummary() } + allVolumeFiles())
+            .distinctBy { it.first }
+            .filter { (_, file) -> file.size >= MIN_DUPLICATE_BYTES }
+        val sameSize = candidates
+            .groupBy { (identity, file) -> FileIdentity.volumeOf(identity) to file.size }
             .values
             .filter { it.size > 1 }
             .flatten()
 
         val fingerprintGate = Semaphore(FINGERPRINT_CONCURRENCY)
         val fingerprinted = coroutineScope {
-            sameSize.map { file ->
-                async { fingerprintGate.withPermit { fileFingerprint(file)?.let { (file.size to it) to file } } }
+            sameSize.map { (identity, file) ->
+                async {
+                    fingerprintGate.withPermit {
+                        fileFingerprint(file)?.let { Triple(FileIdentity.volumeOf(identity), file.size, it) to file }
+                    }
+                }
             }.awaitAll()
         }
 
@@ -928,10 +1319,10 @@ class TeeVRepository(private val context: Context) {
     }
 
     /**
-     * SHA-256 over the first and last [FINGERPRINT_BYTES] of a file (the whole file when it is
-     * smaller). Sampling both ends, on top of the exact size match, keeps hashing fast without
-     * matching files that merely share a common header. Returns null when the file can't be
-     * read as reported, which excludes it from duplicate detection rather than risk a false match.
+     * SHA-256 over the parts of a file picked by [FingerprintRanges] (the whole file when it is
+     * small). Sampling, on top of the exact size match, keeps hashing fast on large videos.
+     * Returns null when the file can't be read as reported, which excludes it from duplicate
+     * detection rather than risk a false match.
      */
     private fun fileFingerprint(file: FileSummary): String? = try {
         context.contentResolver.openFileDescriptor(file.uri.toUri(), "r")?.let { pfd ->
@@ -940,11 +1331,8 @@ class TeeVRepository(private val context: Context) {
                 val size = channel.size()
                 if (size != file.size) return@use null
                 val digest = MessageDigest.getInstance("SHA-256")
-                val head = minOf(size, FINGERPRINT_BYTES)
-                if (!digestRange(channel, 0, head, digest)) return@use null
-                if (size > head) {
-                    val tailStart = maxOf(head, size - FINGERPRINT_BYTES)
-                    if (!digestRange(channel, tailStart, size - tailStart, digest)) return@use null
+                for ((start, length) in FingerprintRanges.of(size)) {
+                    if (!digestRange(channel, start, length, digest)) return@use null
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
@@ -1032,8 +1420,14 @@ class TeeVRepository(private val context: Context) {
         CleanupResult(freed, removed)
     }
 
+    private fun isAndroidFolder(file: File): Boolean = file.name.equals("Android", ignoreCase = true)
+
+    /** Whether [file] is the top of internal storage or of a USB or SD drive (`/storage/<id>`). */
+    private fun isStorageRoot(file: File): Boolean =
+        file == Environment.getExternalStorageDirectory() || file.parent == "/storage"
+
     /**
-     * Walks shared device storage directly (needs all-files access) and removes the sweep's junk
+     * Walks internal shared storage directly (needs all-files access) and removes the sweep's junk
      * ([sweep]) and media waiting in Android's trash ([trash]). `Android/` (other apps' private
      * folders) is skipped, junk files touched in the last day are left alone so a running
      * download survives, and no folder is removed for being empty: apps expect their folders on
@@ -1041,11 +1435,23 @@ class TeeVRepository(private val context: Context) {
      */
     suspend fun cleanDeviceStorage(sweep: Boolean, trash: Boolean): CleanupResult = withContext(Dispatchers.IO) {
         if (!hasFullStorageAccess() || (!sweep && !trash)) return@withContext CleanupResult(0, 0)
-        val root = Environment.getExternalStorageDirectory()
+        cleanVolume(Environment.getExternalStorageDirectory(), sweep, trash)
+    }
+
+    /**
+     * The same clean-up on every connected USB and SD drive, or null when none is connected.
+     */
+    suspend fun cleanDrives(trash: Boolean): CleanupResult? = withContext(Dispatchers.IO) {
+        val results = connectedDrives().map { cleanVolume(File(it.path), sweep = true, trash = trash) }
+        if (results.isEmpty()) null else CleanupResult(results.sumOf { it.freedBytes }, results.sumOf { it.itemsRemoved })
+    }
+
+    /** Cleans one storage volume from its [root] down; see [cleanDeviceStorage] for the rules. */
+    internal fun cleanVolume(root: File, sweep: Boolean, trash: Boolean): CleanupResult {
         val rootPath = try {
             root.canonicalPath
         } catch (_: Exception) {
-            return@withContext CleanupResult(0, 0)
+            return CleanupResult(0, 0)
         }
         val now = System.currentTimeMillis()
         var freed = 0L
@@ -1055,7 +1461,7 @@ class TeeVRepository(private val context: Context) {
         val stack = ArrayDeque<File>().apply { add(root) }
         while (stack.isNotEmpty() && visited < MAX_DEVICE_NODES) {
             val dir = stack.removeLast()
-            // Canonical paths keep symlinks from looping or leading outside shared storage.
+            // Canonical paths keep symlinks from looping or leading outside the volume.
             val dirPath = try {
                 dir.canonicalPath
             } catch (_: Exception) {
@@ -1067,7 +1473,7 @@ class TeeVRepository(private val context: Context) {
                 if (++visited >= MAX_DEVICE_NODES) break
                 if (entry.isDirectory) {
                     when {
-                        dir == root && entry.name.equals("Android", ignoreCase = true) -> Unit
+                        dir == root && isAndroidFolder(entry) -> Unit
                         sweep && FileClassifier.isJunkFolder(entry.name) -> {
                             val size = treeSize(entry)
                             if (deleteTree(entry)) {
@@ -1091,15 +1497,17 @@ class TeeVRepository(private val context: Context) {
                 }
             }
         }
-        CleanupResult(freed, removed)
+        return CleanupResult(freed, removed)
     }
 
     /**
      * Deletes APK installers whose app is already installed at the same or a newer version,
-     * from the same places the Files screen scans.
+     * from the granted folders and the top of internal storage, Downloads, Movies and Pictures.
+     * Installers deeper down or on USB and SD drives are often kept on purpose, so they are only
+     * offered for review in Files.
      */
     suspend fun removeInstalledApks(): CleanupResult = withContext(Dispatchers.IO) {
-        val redundant = scannableFiles().filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
+        val redundant = scannableFiles(deep = false).filter { FileClassifier.isApk(it.name) && isInstalledApk(it, cached = false) }
         deleteFiles(redundant)
     }
 
@@ -1119,6 +1527,13 @@ class TeeVRepository(private val context: Context) {
             results += cleanDeviceStorage(sweep = options.sweepDevice, trash = options.trash)
             if (options.sweepDevice) kinds += CleanupKind.SWEEP_DEVICE
             if (options.trash) kinds += CleanupKind.TRASH
+        }
+        if (options.sweepDrives) {
+            // Only logged when a drive was there to clean.
+            cleanDrives(trash = options.trash)?.let {
+                results += it
+                kinds += CleanupKind.SWEEP_DRIVES
+            }
         }
         if (options.installedApks) {
             results += removeInstalledApks()
@@ -1160,7 +1575,7 @@ class TeeVRepository(private val context: Context) {
         val statsManager = storageStatsManager()
 
         coroutineScope {
-            userApps().map { app ->
+            listedApps().map { app ->
                 async {
                     // Fall back to the APK size when the full footprint is unavailable.
                     val size = packageBytes(statsManager, app.packageName)?.total
@@ -1171,7 +1586,14 @@ class TeeVRepository(private val context: Context) {
                     } catch (_: PackageManager.NameNotFoundException) {
                         0L
                     }
-                    AppSummary(app.loadLabel(pm).toString(), app.packageName, size, lastUsed[app.packageName] ?: 0L, installedAt)
+                    AppSummary(
+                        app.loadLabel(pm).toString(),
+                        app.packageName,
+                        size,
+                        lastUsed[app.packageName] ?: 0L,
+                        installedAt,
+                        isPreinstalled(app),
+                    )
                 }
             }.awaitAll()
         }.sortedByDescending { it.size }
@@ -1185,6 +1607,7 @@ class TeeVRepository(private val context: Context) {
     fun getScheduleOptions(): ScheduleOptions = ScheduleOptions(
         sweepFolders = prefs.getBoolean(KEY_INCLUDE_SWEEP, false),
         sweepDevice = prefs.getBoolean(KEY_INCLUDE_DEVICE_SWEEP, false),
+        sweepDrives = prefs.getBoolean(KEY_INCLUDE_DRIVE_SWEEP, false),
         installedApks = prefs.getBoolean(KEY_INCLUDE_INSTALLED_APKS, false),
         trash = prefs.getBoolean(KEY_INCLUDE_TRASH, false),
     )
@@ -1206,6 +1629,7 @@ class TeeVRepository(private val context: Context) {
             putString(KEY_FREQUENCY, frequency.name)
             putBoolean(KEY_INCLUDE_SWEEP, options.sweepFolders)
             putBoolean(KEY_INCLUDE_DEVICE_SWEEP, options.sweepDevice)
+            putBoolean(KEY_INCLUDE_DRIVE_SWEEP, options.sweepDrives)
             putBoolean(KEY_INCLUDE_INSTALLED_APKS, options.installedApks)
             putBoolean(KEY_INCLUDE_TRASH, options.trash)
             putInt(KEY_SCHEDULE_MINUTE_OF_DAY, minuteOfDay)
@@ -1256,12 +1680,58 @@ class TeeVRepository(private val context: Context) {
                 workDataOf(
                     INCLUDE_SWEEP to options.sweepFolders,
                     INCLUDE_DEVICE_SWEEP to options.sweepDevice,
+                    INCLUDE_DRIVE_SWEEP to options.sweepDrives,
                     INCLUDE_INSTALLED_APKS to options.installedApks,
                     INCLUDE_TRASH to options.trash,
                 ),
             )
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(CLEANUP_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    fun isStorageAlertOn(): Boolean = prefs.getBoolean(KEY_STORAGE_ALERT, false)
+
+    /** Turns the low storage alert on or off. The first check runs right away. */
+    fun setStorageAlert(on: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_STORAGE_ALERT, on)
+            remove(KEY_STORAGE_ALERT_SHOWN)
+        }
+        val workManager = WorkManager.getInstance(context)
+        if (on) {
+            workManager.enqueueUniquePeriodicWork(
+                STORAGE_ALERT_WORK,
+                ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+                PeriodicWorkRequestBuilder<StorageAlertWorker>(STORAGE_ALERT_HOURS, TimeUnit.HOURS).build(),
+            )
+        } else {
+            workManager.cancelUniqueWork(STORAGE_ALERT_WORK)
+            StorageAlertNotifier(context).clear()
+        }
+    }
+
+    /** One background check of internal storage; see [StorageAlertRule]. */
+    suspend fun checkStorageAlert() {
+        if (!isStorageAlertOn()) return
+        val storage = readStorage()
+        val notifier = StorageAlertNotifier(context)
+        when (StorageAlertRule.next(storage.fraction, prefs.getBoolean(KEY_STORAGE_ALERT_SHOWN, false))) {
+            // Only counts as shown if it was, so an alert blocked now still comes once allowed.
+            StorageAlertStep.NOTIFY -> if (notifier.show(storage.free)) prefs.edit { putBoolean(KEY_STORAGE_ALERT_SHOWN, true) }
+            StorageAlertStep.CLEAR -> {
+                notifier.clear()
+                prefs.edit { remove(KEY_STORAGE_ALERT_SHOWN) }
+            }
+            StorageAlertStep.NOTHING -> Unit
+        }
+    }
+
+    fun openNotificationSettings() {
+        val opened = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && startActivitySafely(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+        // Many TVs have no such screen; notifications are then on the app info page.
+        if (!opened) openAppInfo(context.packageName)
     }
 
     fun openAppInfo(packageName: String) {
@@ -1338,14 +1808,20 @@ class TeeVRepository(private val context: Context) {
 
         /** Unique WorkManager name; the value predates daily/monthly schedules and must stay stable. */
         const val CLEANUP_WORK = "weekly-cache-cleanup"
+        private const val STORAGE_ALERT_WORK = "storage-alert"
+        private const val STORAGE_ALERT_HOURS = 6L
         const val INCLUDE_SWEEP = "include_sweep"
         const val INCLUDE_DEVICE_SWEEP = "include_device_sweep"
+        const val INCLUDE_DRIVE_SWEEP = "include_drive_sweep"
         const val INCLUDE_INSTALLED_APKS = "include_installed_apks"
         const val INCLUDE_TRASH = "include_trash"
         private const val MAX_SCAN_NODES = 5000
 
         /** Any non-folder type; walked files only need to be told apart from folders. */
         private const val FILE_MIME_TYPE = "application/octet-stream"
+
+        /** Upper bound on entries listed per volume when Files and Duplicates look everywhere. */
+        private const val MAX_VOLUME_NODES = 50_000
 
         /** Upper bound on entries the device-wide clean visits, so a huge drive can't run forever. */
         private const val MAX_DEVICE_NODES = 100_000
@@ -1354,6 +1830,7 @@ class TeeVRepository(private val context: Context) {
         private const val KEY_FREQUENCY = "cleanup_frequency"
         private const val KEY_INCLUDE_SWEEP = "cleanup_include_sweep"
         private const val KEY_INCLUDE_DEVICE_SWEEP = "cleanup_include_device_sweep"
+        private const val KEY_INCLUDE_DRIVE_SWEEP = "cleanup_include_drive_sweep"
         private const val KEY_INCLUDE_INSTALLED_APKS = "cleanup_include_installed_apks"
         private const val KEY_INCLUDE_TRASH = "cleanup_include_trash"
         private const val KEY_LAST_RUN = "cleanup_last_run"
@@ -1365,6 +1842,9 @@ class TeeVRepository(private val context: Context) {
 
         /** When the next scheduled run is planned for; each run plans the following one from it. */
         private const val KEY_NEXT_TARGET = "cleanup_next_target"
+
+        private const val KEY_STORAGE_ALERT = "storage_alert"
+        private const val KEY_STORAGE_ALERT_SHOWN = "storage_alert_shown"
 
         /** The log keeps only the most recent clean-ups. */
         private const val MAX_LOG_ENTRIES = 50
@@ -1382,9 +1862,6 @@ class TeeVRepository(private val context: Context) {
 
         /** Ignore files below this size when hunting duplicates - tiny files aren't worth the churn. */
         private const val MIN_DUPLICATE_BYTES = 1L * 1024 * 1024
-
-        /** Bytes hashed from each end of a file to fingerprint its content for duplicate detection. */
-        private const val FINGERPRINT_BYTES = 1L * 1024 * 1024
 
         /** Files hashed at once; a large duplicate set must not exhaust the process' file descriptors. */
         private const val FINGERPRINT_CONCURRENCY = 4

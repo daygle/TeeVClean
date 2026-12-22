@@ -1,8 +1,11 @@
 package com.teevclean
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -78,6 +81,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -156,8 +160,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        when {
+            granted -> viewModel.setStorageAlert(true)
+            // Refused just now: leave it at that.
+            shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS) -> Unit
+            // Refused before, so Android no longer asks and only its settings can allow it.
+            else -> openNotificationSettings()
+        }
+    }
+
+    /** Turns the low storage alert on, first asking for notifications if Android blocks them. */
+    private fun enableStorageAlert() {
+        when {
+            viewModel.areNotificationsAllowed() -> viewModel.setStorageAlert(true)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            else -> openNotificationSettings()
+        }
+    }
+
+    private fun openNotificationSettings() {
+        Toast.makeText(this, R.string.storage_alert_allow, Toast.LENGTH_LONG).show()
+        viewModel.openNotificationSettings()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android may restart the app while its clear-caches prompt is open.
+        freeBeforeCacheClear = savedInstanceState?.getLong(STATE_FREE_BEFORE_CACHE_CLEAR) ?: 0L
         setContent {
             // Dialogs take their colours from the Material theme, so it must be the app's dark one.
             TeeVTheme {
@@ -175,6 +207,7 @@ class MainActivity : ComponentActivity() {
                     onRequestFullAccess = ::requestFullStorageAccess,
                     // Duplicate and temp-file scans only cover picked folders, so adding one is always allowed.
                     onAddFolder = ::pickFolder,
+                    onEnableStorageAlert = ::enableStorageAlert,
                     onClearAllCaches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { then -> clearAllAppCaches(then) } else null,
                 )
                 if (offerOwnBrowser.value) {
@@ -188,6 +221,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(STATE_FREE_BEFORE_CACHE_CLEAR, freeBeforeCacheClear)
     }
 
     private fun pickFolder() {
@@ -305,6 +343,8 @@ fun TeeVCleanApp(
     /** Asks for all-files access (Android 11+) or the legacy storage permissions (Android 7-10). */
     onRequestFullAccess: () -> Unit,
     onAddFolder: () -> Unit,
+    /** Turns the low storage alert on, asking for notifications first when needed. */
+    onEnableStorageAlert: () -> Unit,
     /** Opens Android's clear-all-caches prompt (Android 11+), then runs the given continuation once it closes. */
     onClearAllCaches: ((then: () -> Unit) -> Unit)?,
     /** Wall-clock time source for age-based UI decisions; tests pass a fixed value. */
@@ -359,6 +399,21 @@ fun TeeVCleanApp(
         }
     }
 
+    // Drives come and go while the app is open, without it being resumed.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = viewModel.onDrivesChanged()
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+            addDataScheme("file")
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
     BackHandler {
         if (focusWasInContent.value) {
             // Back from the content returns to the menu first, like D-pad Left.
@@ -379,6 +434,7 @@ fun TeeVCleanApp(
     val access = viewModel.access
     if (showCleanup) {
         ReviewCleanupDialog(
+            hasDrives = viewModel.drives.isNotEmpty(),
             hasFolders = viewModel.customFolders.isNotEmpty(),
             hasStorageAccess = access.allFiles,
             onDismiss = { showCleanup = false },
@@ -408,10 +464,10 @@ fun TeeVCleanApp(
     }
     if (showSweep) {
         SweepDialog(onDismiss = { showSweep = false }) {
-            viewModel.sweepJunk { result ->
-                showSweep = false
-                cleanupResult = result
-            }
+            // Closed straight away, like Clean Now: a second press must not start a second sweep.
+            showSweep = false
+            Toast.makeText(context, R.string.cleaning_in_progress, Toast.LENGTH_SHORT).show()
+            viewModel.sweepJunk { result -> cleanupResult = result }
         }
     }
     cleanupResult?.let { result ->
@@ -419,6 +475,7 @@ fun TeeVCleanApp(
     }
     if (viewModel.folderBrowserOpen) {
         FolderBrowserDialog(
+            drives = viewModel.drives,
             onDismiss = { viewModel.folderBrowserOpen = false },
             onPick = { folder ->
                 viewModel.folderBrowserOpen = false
@@ -487,7 +544,17 @@ fun TeeVCleanApp(
                     when (viewModel.currentScreen) {
                         Screen.OVERVIEW -> Dashboard(viewModel.storageSummary, viewModel.apps, viewModel.largeFiles, viewModel.cleanupHistory, cleanupButtonFocus, { showCleanup = true }) { viewModel.currentScreen = it }
                         Screen.CLEAN -> CleanupScreen(
-                            onSweep = { showSweep = true },
+                            onSweep = {
+                                // The sweep only covers added folders; without any it would claim all is clean.
+                                if (viewModel.customFolders.isEmpty()) {
+                                    Toast.makeText(context, R.string.add_folder_first, Toast.LENGTH_LONG).show()
+                                    onAddFolder()
+                                } else {
+                                    showSweep = true
+                                }
+                            },
+                            onFindLeftovers = { viewModel.currentScreen = Screen.LEFTOVERS },
+                            onFindOldItems = { viewModel.currentScreen = Screen.OLD_ITEMS },
                             onFindDuplicates = { viewModel.currentScreen = Screen.DUPLICATES },
                             onFreeUpSpace = { viewModel.openStorageManager() },
                             onClearAllCaches = onClearAllCaches?.let { clear -> { clear {} } },
@@ -523,10 +590,39 @@ fun TeeVCleanApp(
                         Screen.DUPLICATES -> DuplicatesScreen(
                             groups = viewModel.duplicateGroups,
                             isScanning = viewModel.isScanningDuplicates,
+                            canScan = viewModel.customFolders.isNotEmpty() || access.allFiles,
                             onScan = { viewModel.findDuplicates() },
-                            onDeleteExtras = { extras -> viewModel.deleteDuplicates(extras) { result -> cleanupResult = result } },
+                            onDeleteExtras = { group -> viewModel.deleteDuplicates(group) { result -> cleanupResult = result } },
                         )
-                        Screen.HEALTH -> HealthScreen(context, viewModel.storageSummary)
+                        Screen.LEFTOVERS -> if (access.allFiles) {
+                            LeftoversScreen(
+                                folders = viewModel.leftovers,
+                                isScanning = viewModel.isScanningLeftovers,
+                                onScan = { viewModel.findLeftovers() },
+                                onDelete = { selected -> viewModel.deleteLeftovers(selected) { result -> cleanupResult = result } },
+                            )
+                        } else {
+                            PermissionRationale(
+                                stringResource(R.string.leftovers),
+                                stringResource(R.string.leftovers_needs_access),
+                                onRequestFullAccess,
+                            )
+                        }
+                        Screen.OLD_ITEMS -> if (access.allFiles) {
+                            OldItemsScreen(
+                                items = viewModel.oldItems,
+                                isScanning = viewModel.isScanningOldItems,
+                                onScan = { viewModel.findOldItems() },
+                                onDelete = { selected -> viewModel.deleteOldItems(selected) { result -> cleanupResult = result } },
+                            )
+                        } else {
+                            PermissionRationale(
+                                stringResource(R.string.old_items),
+                                stringResource(R.string.old_items_needs_access),
+                                onRequestFullAccess,
+                            )
+                        }
+                        Screen.HEALTH -> HealthScreen(context, viewModel.storageSummary, viewModel.isRefreshing)
                         Screen.HISTORY -> CleanupHistoryScreen(
                             entries = viewModel.cleanupLog,
                             onClear = { viewModel.clearCleanupLog() },
@@ -543,6 +639,8 @@ fun TeeVCleanApp(
                             missingFolders = viewModel.missingFolders,
                             access = access,
                             appVersion = BuildConfig.VERSION_NAME,
+                            storageAlertOn = viewModel.storageAlertOn,
+                            onSetStorageAlert = { on -> if (on) onEnableStorageAlert() else viewModel.setStorageAlert(false) },
                             onEditSchedule = { showSchedule = true },
                             onEnableUsage = { openUsageAccessSettings(context) },
                             onEnableStorage = onRequestStorageAccess,
@@ -640,6 +738,8 @@ private fun Dashboard(
 @Composable
 private fun CleanupScreen(
     onSweep: () -> Unit,
+    onFindLeftovers: () -> Unit,
+    onFindOldItems: () -> Unit,
     onFindDuplicates: () -> Unit,
     onFreeUpSpace: () -> Unit,
     onClearAllCaches: (() -> Unit)?,
@@ -681,6 +781,22 @@ private fun CleanupScreen(
                     stringResource(R.string.duplicates_desc),
                     stringResource(R.string.action_scan),
                     onClick = onFindDuplicates,
+                )
+            }
+            item {
+                ActionRow(
+                    stringResource(R.string.leftovers),
+                    stringResource(R.string.leftovers_card_desc),
+                    stringResource(R.string.action_scan),
+                    onClick = onFindLeftovers,
+                )
+            }
+            item {
+                ActionRow(
+                    stringResource(R.string.old_items),
+                    stringResource(R.string.old_items_card_desc),
+                    stringResource(R.string.action_scan),
+                    onClick = onFindOldItems,
                 )
             }
             item {
@@ -836,7 +952,8 @@ private fun ApplicationsScreen(
 ) {
     val rarelyUsed = remember(apps, hasUsageAccess) {
         val cutoff = now() - TimeUnit.DAYS.toMillis(RARELY_USED_DAYS)
-        apps.filter { app ->
+        // Preinstalled apps can't be uninstalled, which is what this section offers.
+        apps.filterNot { it.preinstalled }.filter { app ->
             // With usage access, no recorded use means none in the whole usage window, the least
             // used of all; only apps installed before the cutoff count, so new ones aren't flagged.
             app.lastUsed in 1L until cutoff ||
@@ -879,9 +996,14 @@ private fun ApplicationsScreen(
                 Text(stringResource(R.string.all_apps_title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             }
             items(apps, key = { it.packageName }) { app ->
+                val details = listOfNotNull(
+                    stringResource(R.string.preinstalled).takeIf { app.preinstalled },
+                    lastUsedText(app.lastUsed, hasUsageAccess),
+                    app.packageName,
+                )
                 AppRow(
                     title = app.label,
-                    subtitle = "${app.packageName} • ${lastUsedText(app.lastUsed, hasUsageAccess)}",
+                    subtitle = details.joinToString(" • "),
                     subtitleColor = Muted,
                     size = formatBytes(app.size),
                     action = stringResource(R.string.app_info_btn),
@@ -935,8 +1057,9 @@ private fun AppRow(
 private fun DuplicatesScreen(
     groups: List<DuplicateGroup>,
     isScanning: Boolean,
+    canScan: Boolean,
     onScan: () -> Unit,
-    onDeleteExtras: (List<FileSummary>) -> Unit,
+    onDeleteExtras: (DuplicateGroup) -> Unit,
 ) {
     var pending by remember { mutableStateOf<DuplicateGroup?>(null) }
     LaunchedEffect(Unit) { if (groups.isEmpty() && !isScanning) onScan() }
@@ -949,7 +1072,7 @@ private fun DuplicatesScreen(
             text = { Text(pluralStringResource(R.plurals.confirm_delete_dupes_desc, extras.size, extras.size, formatBytes(group.reclaimableBytes))) },
             confirmButton = {
                 TvButton(onClick = {
-                    onDeleteExtras(extras)
+                    onDeleteExtras(group)
                     pending = null
                 }) { Text(stringResource(R.string.delete)) }
             },
@@ -964,7 +1087,7 @@ private fun DuplicatesScreen(
     ) {
         when {
             isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
-            groups.isEmpty() -> Text(stringResource(R.string.no_duplicates), color = Muted, fontSize = 15.sp)
+            groups.isEmpty() -> Text(stringResource(if (canScan) R.string.no_duplicates else R.string.duplicates_no_folders), color = Muted, fontSize = 15.sp)
             else -> ScreenList {
                 items(groups, key = { it.files.first().uri }) { group ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(20.dp)) {
@@ -993,6 +1116,147 @@ private fun DuplicatesScreen(
     }
 }
 
+/** Review of folders left by uninstalled apps. Nothing is ticked until the user ticks it. */
+@Composable
+private fun LeftoversScreen(
+    folders: List<LeftoverFolder>,
+    isScanning: Boolean,
+    onScan: () -> Unit,
+    onDelete: (List<LeftoverFolder>) -> Unit,
+) {
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showConfirm by remember { mutableStateOf(false) }
+    // Scanned on every visit: apps may have been installed or removed since the last one.
+    LaunchedEffect(Unit) { onScan() }
+
+    val chosen = folders.filter { it.path in selected }
+    if (showConfirm && chosen.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_leftovers)) },
+            text = { Text(pluralStringResource(R.plurals.confirm_delete_leftovers_desc, chosen.size, chosen.size, formatBytes(chosen.sumOf { it.size }))) },
+            confirmButton = {
+                TvButton(onClick = {
+                    onDelete(chosen)
+                    selected = emptySet()
+                    showConfirm = false
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TvTextButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = { showConfirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    ScreenScaffold(
+        stringResource(R.string.leftovers),
+        stringResource(R.string.leftovers_desc),
+        actions = {
+            if (chosen.isNotEmpty()) {
+                TvButton(onClick = { showConfirm = true }) { Text(stringResource(R.string.delete_selected, chosen.size)) }
+            }
+            TvButton(onClick = onScan) { Text(stringResource(R.string.rescan)) }
+        },
+    ) {
+        when {
+            isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
+            folders.isEmpty() -> Text(stringResource(R.string.no_leftovers), color = Muted, fontSize = 15.sp)
+            else -> ScreenList(spacing = 10.dp) {
+                items(folders, key = { it.path }) { folder ->
+                    SelectableFileRow(folder.app, folder.path, formatBytes(folder.size), folder.path in selected) {
+                        selected = if (folder.path in selected) selected - folder.path else selected + folder.path
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Review of old screenshots and recordings, and of empty folders. Nothing is ticked at first. */
+@Composable
+private fun OldItemsScreen(
+    items: OldItems,
+    isScanning: Boolean,
+    onScan: () -> Unit,
+    onDelete: (OldItems) -> Unit,
+) {
+    // Capture Uris and folder paths; the two never look alike.
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { onScan() }
+
+    val chosen = OldItems(items.captures.filter { it.uri in selected }, items.emptyFolders.filter { it in selected })
+    val count = chosen.captures.size + chosen.emptyFolders.size
+    val toggle = { key: String -> selected = if (key in selected) selected - key else selected + key }
+    if (showConfirm && count > 0) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_old_items)) },
+            text = {
+                Column {
+                    if (chosen.captures.isNotEmpty()) {
+                        val size = formatBytes(chosen.captures.sumOf { it.size })
+                        Text(pluralStringResource(R.plurals.confirm_delete_files_desc, chosen.captures.size, chosen.captures.size, size))
+                    }
+                    if (chosen.emptyFolders.isNotEmpty()) {
+                        Text(pluralStringResource(R.plurals.confirm_delete_empty_folders, chosen.emptyFolders.size, chosen.emptyFolders.size))
+                    }
+                }
+            },
+            confirmButton = {
+                TvButton(onClick = {
+                    onDelete(chosen)
+                    selected = emptySet()
+                    showConfirm = false
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TvTextButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = { showConfirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    ScreenScaffold(
+        stringResource(R.string.old_items),
+        stringResource(R.string.old_items_desc),
+        actions = {
+            if (count > 0) {
+                TvButton(onClick = { showConfirm = true }) { Text(stringResource(R.string.delete_selected, count)) }
+            }
+            TvButton(onClick = onScan) { Text(stringResource(R.string.rescan)) }
+        },
+    ) {
+        when {
+            isScanning -> Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
+            items.captures.isEmpty() && items.emptyFolders.isEmpty() ->
+                Text(stringResource(R.string.no_old_items), color = Muted, fontSize = 15.sp)
+            else -> ScreenList(spacing = 10.dp) {
+                if (items.captures.isNotEmpty()) {
+                    val keys = items.captures.map { it.uri }
+                    item(key = "captures") { SelectAllHeader(stringResource(R.string.old_captures), keys, selected) { selected = it } }
+                    items(items.captures, key = { it.uri }) { file ->
+                        SelectableFileRow(file.name, file.path, formatBytes(file.size), file.uri in selected) { toggle(file.uri) }
+                    }
+                }
+                if (items.emptyFolders.isNotEmpty()) {
+                    item(key = "folders") { SelectAllHeader(stringResource(R.string.empty_folders), items.emptyFolders, selected) { selected = it } }
+                    items(items.emptyFolders, key = { it }) { path ->
+                        SelectableFileRow(path.substringAfterLast('/'), path, stringResource(R.string.empty), path in selected) { toggle(path) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A list section's title, with a button that ticks or unticks everything in that section only. */
+@Composable
+private fun SelectAllHeader(title: String, keys: List<String>, selected: Set<String>, onChange: (Set<String>) -> Unit) {
+    val all = selected.containsAll(keys)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        TvTextButton(onClick = { onChange(if (all) selected - keys.toSet() else selected + keys) }) {
+            Text(stringResource(if (all) R.string.clear_selection else R.string.select_all))
+        }
+    }
+}
+
 @Composable
 private fun StorageBreakdownScreen(
     breakdown: StorageBreakdown?,
@@ -1009,7 +1273,18 @@ private fun StorageBreakdownScreen(
         if (isLoading || breakdown == null) {
             Text(stringResource(R.string.scanning), color = Lime, fontSize = 15.sp)
         } else {
-            BreakdownCard(breakdown)
+            ScreenList(spacing = 14.dp) {
+                item { BreakdownCard(breakdown) }
+                items(breakdown.drives, key = { it.path }) { drive ->
+                    val low = drive.storage.fraction > LOW_SPACE_FRACTION
+                    ResultRow(
+                        drive.name,
+                        stringResource(R.string.used_of_total, formatBytes(drive.storage.used), formatBytes(drive.storage.total)),
+                        stringResource(R.string.drive_free, formatBytes(drive.storage.free)),
+                        safe = !low,
+                    )
+                }
+            }
         }
     }
 }
@@ -1057,8 +1332,9 @@ private fun BreakdownRow(label: String, value: String, swatch: Color, indent: Bo
 }
 
 @Composable
-private fun HealthScreen(context: Context, storage: StorageSummary) {
-    val network = remember { hasInternet(context) }
+private fun HealthScreen(context: Context, storage: StorageSummary, isRefreshing: Boolean) {
+    // Checked again with each refresh, so coming back from network settings shows the new state.
+    val network = remember(isRefreshing) { hasInternet(context) }
     val healthy = storage.fraction <= LOW_SPACE_FRACTION
     ScreenScaffold(stringResource(R.string.device_health), stringResource(R.string.device_health_desc)) {
         ScreenList(spacing = 10.dp) {
@@ -1079,10 +1355,14 @@ private fun HealthScreen(context: Context, storage: StorageSummary) {
     }
 }
 
-/** Whether the active network reaches the internet; false when it can't be read. */
+/** Whether Android confirmed the active network reaches the internet; false when it can't be read. */
 private fun hasInternet(context: Context): Boolean = try {
     val manager = context.getSystemService(ConnectivityManager::class.java)
-    manager?.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    // INTERNET alone only means the network is set up for it; VALIDATED means it was reached.
+    manager?.getNetworkCapabilities(manager.activeNetwork)?.let {
+        it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } == true
 } catch (_: SecurityException) {
     false
 }
@@ -1138,10 +1418,13 @@ private fun CleanupKind.labelRes(): Int = when (this) {
     CleanupKind.APP_CACHES -> R.string.all_app_caches
     CleanupKind.SWEEP_FOLDERS -> R.string.schedule_clean_sweep
     CleanupKind.SWEEP_DEVICE -> R.string.schedule_clean_device_sweep
+    CleanupKind.SWEEP_DRIVES -> R.string.schedule_clean_drive_sweep
     CleanupKind.INSTALLERS -> R.string.schedule_clean_installed_apks
     CleanupKind.TRASH -> R.string.schedule_clean_trash
     CleanupKind.FILES -> R.string.large_files
     CleanupKind.DUPLICATES -> R.string.duplicates
+    CleanupKind.LEFTOVERS -> R.string.leftovers
+    CleanupKind.OLD_ITEMS -> R.string.old_items
 }
 
 /** "Last run: … · Next run: about …" for the Settings card; null while no schedule is set. */
@@ -1252,6 +1535,7 @@ private fun ScheduleDialog(
  */
 @Composable
 private fun ReviewCleanupDialog(
+    hasDrives: Boolean,
     hasFolders: Boolean,
     hasStorageAccess: Boolean,
     onDismiss: () -> Unit,
@@ -1266,6 +1550,7 @@ private fun ReviewCleanupDialog(
                 // Only pre-ticked once there are folders to sweep, so the default Clean Now
                 // doesn't detour into adding one.
                 sweepFolders = hasFolders,
+                // USB and SD drives stay unticked: they may be shared with other computers.
                 sweepDevice = true,
                 installedApks = true,
                 trash = TRASH_SUPPORTED,
@@ -1283,7 +1568,7 @@ private fun ReviewCleanupDialog(
         title = { Text(stringResource(R.string.review_cleanup)) },
         text = {
             Column(Modifier.verticalScroll(scrollState)) {
-                CleanupOptionsList(selected, hasFolders, hasStorageAccess, showAppCaches = true, allAvailable = true) { selected = it }
+                CleanupOptionsList(selected, hasFolders, hasStorageAccess, showAppCaches = true, allAvailable = true, showDrives = hasDrives) { selected = it }
                 Spacer(Modifier.height(20.dp))
                 Text(stringResource(R.string.review_footer), color = Muted, fontSize = 13.sp)
             }
@@ -1292,7 +1577,9 @@ private fun ReviewCleanupDialog(
             TvButton(
                 modifier = revealBottom,
                 onClick = {
-                    if ((selected.sweepDevice || selected.trash || selected.appCaches) && !hasStorageAccess) {
+                    val needsStorage = selected.sweepDevice || selected.sweepDrives || selected.trash || selected.appCaches ||
+                        (selected.installedApks && !hasFolders)
+                    if (needsStorage && !hasStorageAccess) {
                         onDismiss()
                         onRequireStorage()
                     } else {
@@ -1314,6 +1601,8 @@ private fun CleanupOptionsList(
     hasStorageAccess: Boolean,
     showAppCaches: Boolean = false,
     allAvailable: Boolean = false,
+    /** The schedule always offers drives, since one may simply be unplugged right now. */
+    showDrives: Boolean = DRIVES_SUPPORTED,
     onChange: (ScheduleOptions) -> Unit,
 ) {
     val av = allAvailable || hasStorageAccess
@@ -1333,6 +1622,11 @@ private fun CleanupOptionsList(
         ScheduleToggle(stringResource(R.string.schedule_clean_device_sweep), selected.sweepDevice, available = av) {
             onChange(selected.copy(sweepDevice = !selected.sweepDevice))
         }
+        if (showDrives) {
+            ScheduleToggle(stringResource(R.string.schedule_clean_drive_sweep), selected.sweepDrives, available = av) {
+                onChange(selected.copy(sweepDrives = !selected.sweepDrives))
+            }
+        }
         ScheduleToggle(stringResource(R.string.schedule_clean_installed_apks), selected.installedApks, available = avInstallers) {
             onChange(selected.copy(installedApks = !selected.installedApks))
         }
@@ -1341,6 +1635,10 @@ private fun CleanupOptionsList(
                 onChange(selected.copy(trash = !selected.trash))
             }
         }
+    }
+    if (showDrives) {
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.drive_sweep_hint), color = Muted, fontSize = 13.sp)
     }
     if (!allAvailable && (!hasStorageAccess || (showAppCaches && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R))) {
         Spacer(Modifier.height(8.dp))
@@ -1351,49 +1649,63 @@ private fun CleanupOptionsList(
 /** Android's trash only exists from Android 11. */
 private val TRASH_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
+/** TeeVClean can only write to USB and SD drives directly from Android 11. */
+private val DRIVES_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
 /** These options with the ones that can't run here turned off. */
 private fun ScheduleOptions.availableOnly(hasFolders: Boolean, hasStorageAccess: Boolean, hasAppCaches: Boolean = false) = ScheduleOptions(
     appCaches = appCaches && hasStorageAccess && hasAppCaches,
     sweepFolders = sweepFolders && hasFolders,
     sweepDevice = sweepDevice && hasStorageAccess,
+    sweepDrives = sweepDrives && hasStorageAccess && DRIVES_SUPPORTED,
     installedApks = installedApks && (hasStorageAccess || hasFolders),
     trash = trash && hasStorageAccess && TRASH_SUPPORTED,
 )
 
 /**
- * Folder picker over shared storage for TVs without the system one; needs all-files access.
+ * Folder picker over shared storage and connected [drives] for TVs without the system one; needs all-files access.
  * Hidden folders and Android/ (other apps' private data) are left out. Focus moves to the first
  * row whenever the folder changes, since the focused row disappears with the old listing.
  */
 @Composable
-private fun FolderBrowserDialog(onDismiss: () -> Unit, onPick: (File) -> Unit) {
-    val root = remember { Environment.getExternalStorageDirectory() }
-    var current by remember { mutableStateOf(root) }
-    val folders = remember(current) {
-        current.listFiles().orEmpty()
-            .filter { it.isDirectory && !it.name.startsWith(".") && !(current == root && it.name.equals("Android", ignoreCase = true)) }
+private fun FolderBrowserDialog(drives: List<DriveSummary>, onDismiss: () -> Unit, onPick: (File) -> Unit) {
+    val internalRoot = remember { Environment.getExternalStorageDirectory() }
+    val internalName = stringResource(R.string.internal_storage)
+    val volumes = listOf(internalRoot to internalName) + drives.map { File(it.path) to it.name }
+    val roots = volumes.map { it.first }
+    // Null is the list of volumes, which only exists while a drive is connected.
+    var chosen by remember { mutableStateOf(if (drives.isEmpty()) internalRoot else null) }
+    // Back to the start when the drive being browsed is unplugged.
+    val current = chosen?.takeIf { folder -> roots.any { folder.startsWith(it) } }
+        ?: internalRoot.takeIf { drives.isEmpty() }
+    val folders = remember(current, drives) {
+        current?.listFiles().orEmpty()
+            .filter { it.isDirectory && !it.name.startsWith(".") && !(current in roots && it.name.equals("Android", ignoreCase = true)) }
             .sortedBy { it.name.lowercase() }
+            .map { it to it.name }
+            .takeIf { current != null } ?: volumes
     }
-    val canGoUp = current != root
+    val canGoUp = current != null && (current !in roots || drives.isNotEmpty())
     val firstFocus = key(current) { rememberInitialFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.folder_browser_title)) },
         text = {
             Column {
-                Text(folderDisplayName(Uri.fromFile(current).toString()), color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val location = current?.let { folderDisplayName(Uri.fromFile(it).toString()) } ?: stringResource(R.string.folder_browser_volumes)
+                Text(location, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (canGoUp) {
                         item(key = "up") {
                             FolderRow("‹  " + stringResource(R.string.folder_browser_up), Modifier.focusRequester(firstFocus)) {
-                                current = current.parentFile ?: root
+                                chosen = if (current in roots) null else current.parentFile
                             }
                         }
                     }
-                    items(folders, key = { it.path }) { folder ->
-                        val modifier = if (!canGoUp && folder == folders.first()) Modifier.focusRequester(firstFocus) else Modifier
-                        FolderRow(folder.name, modifier) { current = folder }
+                    items(folders, key = { (folder, _) -> folder.path }) { (folder, name) ->
+                        val modifier = if (!canGoUp && folder == folders.first().first) Modifier.focusRequester(firstFocus) else Modifier
+                        FolderRow(name, modifier) { chosen = folder }
                     }
                     if (folders.isEmpty()) {
                         item(key = "empty") { Text(stringResource(R.string.folder_browser_empty), color = Muted, fontSize = 14.sp) }
@@ -1402,9 +1714,12 @@ private fun FolderBrowserDialog(onDismiss: () -> Unit, onPick: (File) -> Unit) {
             }
         },
         confirmButton = {
-            // With nothing to list at the top level, start on the button instead.
-            val modifier = if (!canGoUp && folders.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier
-            TvButton(modifier = modifier, onClick = { onPick(current) }) { Text(stringResource(R.string.folder_browser_use)) }
+            // The list of volumes isn't a folder, so there is nothing to use yet.
+            if (current != null) {
+                // With nothing to list at the top level, start on the button instead.
+                val modifier = if (!canGoUp && folders.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier
+                TvButton(modifier = modifier, onClick = { onPick(current) }) { Text(stringResource(R.string.folder_browser_use)) }
+            }
         },
         dismissButton = { TvTextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
@@ -1515,12 +1830,20 @@ private fun FilterDialog(
 private fun CleanupResultDialog(result: CleanupResult, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.cleanup_complete)) },
+        title = {
+            val nothingDeleted = result.itemsRemoved == 0 && result.itemsFailed > 0
+            Text(stringResource(if (nothingDeleted) R.string.cleanup_not_deleted else R.string.cleanup_complete))
+        },
         text = {
-            if (result.itemsRemoved == 0) {
-                Text(stringResource(R.string.cleanup_nothing))
-            } else {
-                Text(pluralStringResource(R.plurals.cleanup_freed, result.itemsRemoved, formatBytes(result.freedBytes), result.itemsRemoved))
+            Column {
+                if (result.itemsRemoved > 0) {
+                    Text(pluralStringResource(R.plurals.cleanup_freed, result.itemsRemoved, formatBytes(result.freedBytes), result.itemsRemoved))
+                } else if (result.itemsFailed == 0) {
+                    Text(stringResource(R.string.cleanup_nothing))
+                }
+                if (result.itemsFailed > 0) {
+                    Text(pluralStringResource(R.plurals.cleanup_failed, result.itemsFailed, result.itemsFailed), color = Warning)
+                }
             }
         },
         confirmButton = { TvButton(modifier = Modifier.focusRequester(rememberInitialFocus()), onClick = onDismiss) { Text(stringResource(R.string.done)) } },
@@ -1528,6 +1851,7 @@ private fun CleanupResultDialog(result: CleanupResult, onDismiss: () -> Unit) {
 }
 
 private const val RARELY_USED_DAYS = 90L
+private const val STATE_FREE_BEFORE_CACHE_CLEAR = "free_before_cache_clear"
 
 private fun openUsageAccessSettings(context: Context) {
     try {

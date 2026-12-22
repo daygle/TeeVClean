@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -43,6 +44,7 @@ class TeeVViewModelTest {
         coEvery { repository.loadApps() } returns listOf(app)
         coEvery { repository.scanLargeFiles() } returns listOf(file)
         coEvery { repository.unreachableFolders(any()) } returns emptySet()
+        coEvery { repository.removableDrives() } returns emptyList()
         every { repository.readAccess() } returns AccessState()
     }
 
@@ -127,10 +129,11 @@ class TeeVViewModelTest {
 
     @Test
     fun `manual clean-ups are logged with their kind`() {
-        coEvery { repository.deleteFiles(any()) } returns CleanupResult(4096, 1)
+        val group = DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096)
+        coEvery { repository.deleteDuplicateExtras(group) } returns CleanupResult(4096, 1)
         val vm = viewModel()
 
-        vm.deleteDuplicates(listOf(file)) {}
+        vm.deleteDuplicates(group) {}
         testDispatcher.scheduler.advanceUntilIdle()
 
         verify { repository.recordCleanup(listOf(CleanupKind.DUPLICATES), CleanupResult(4096, 1), automatic = false) }
@@ -197,6 +200,101 @@ class TeeVViewModelTest {
 
         coVerify(exactly = 1) { repository.scanDuplicates() }
         assertFalse(vm.isScanningDuplicates)
+    }
+
+    @Test
+    fun `a duplicate scan overtaken by a deletion never shows its stale groups`() {
+        coEvery { repository.scanDuplicates() } coAnswers {
+            delay(1_000)
+            listOf(DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096))
+        }
+        coEvery { repository.deleteFiles(any()) } returns CleanupResult(4096, 1)
+        val vm = viewModel()
+        vm.findDuplicates()
+        testDispatcher.scheduler.advanceTimeBy(500)
+
+        vm.deleteFiles(listOf(file)) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.duplicateGroups.isEmpty())
+        assertFalse(vm.isScanningDuplicates)
+    }
+
+    @Test
+    fun `cache clear with an unknown starting point does not count all free space as freed`() {
+        every { repository.freeBytes() } returns 5_000_000_000L
+        val vm = viewModel()
+
+        vm.onSystemCachesCleared(freeBefore = 0L) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        verify(timeout = 5_000) {
+            repository.recordCleanup(listOf(CleanupKind.APP_CACHES), CleanupResult(0, 0), automatic = false)
+        }
+    }
+
+    @Test
+    fun `connecting a drive shows it and drops old duplicate groups`() {
+        coEvery { repository.scanDuplicates() } returns listOf(DuplicateGroup(listOf(file, file.copy(uri = "content://docs/copy")), 4096))
+        val vm = viewModel()
+        vm.findDuplicates()
+        testDispatcher.scheduler.advanceUntilIdle()
+        val drive = DriveSummary("USB Drive", "/storage/1234-ABCD", StorageSummary(used = 1, total = 2))
+        coEvery { repository.removableDrives() } returns listOf(drive)
+
+        vm.onDrivesChanged()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf(drive), vm.drives)
+        assertTrue(vm.duplicateGroups.isEmpty())
+    }
+
+    @Test
+    fun `deleting leftovers logs it and scans again`() {
+        val folder = LeftoverFolder("RetroArch", "/storage/emulated/0/RetroArch", 100)
+        coEvery { repository.scanLeftovers() } returnsMany listOf(listOf(folder), emptyList())
+        coEvery { repository.deleteLeftovers(listOf(folder)) } returns CleanupResult(100, 1)
+        val vm = viewModel()
+        vm.findLeftovers()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(folder), vm.leftovers)
+
+        vm.deleteLeftovers(listOf(folder)) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.leftovers.isEmpty())
+        verify { repository.recordCleanup(listOf(CleanupKind.LEFTOVERS), CleanupResult(100, 1), automatic = false) }
+    }
+
+    @Test
+    fun `turning the storage alert on saves it and re-reads whether it can show`() {
+        every { repository.isStorageAlertOn() } returns false
+        val vm = viewModel()
+        assertFalse(vm.storageAlertOn)
+        every { repository.readAccess() } returns AccessState(notifications = true)
+
+        vm.setStorageAlert(true)
+
+        verify { repository.setStorageAlert(true) }
+        assertTrue(vm.storageAlertOn)
+        assertTrue(vm.access.notifications)
+    }
+
+    @Test
+    fun `deleting old items logs it and scans again`() {
+        val items = OldItems(listOf(file), listOf("/storage/emulated/0/Empty"))
+        coEvery { repository.scanOldItems() } returnsMany listOf(items, OldItems())
+        coEvery { repository.deleteOldItems(items) } returns CleanupResult(4096, 2)
+        val vm = viewModel()
+        vm.findOldItems()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(items, vm.oldItems)
+
+        vm.deleteOldItems(items) {}
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(OldItems(), vm.oldItems)
+        verify { repository.recordCleanup(listOf(CleanupKind.OLD_ITEMS), CleanupResult(4096, 2), automatic = false) }
     }
 
     @Test

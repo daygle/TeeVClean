@@ -108,6 +108,22 @@ enum class Screen(val labelRes: Int, val icon: ImageVector) {
                 "0,2,-0.9,2,-2V7c0,-1.1,-0.9,-2,-2,-2zm0,16H8V7h11v14z",
         ),
     ),
+    LEFTOVERS(
+        R.string.leftovers,
+        menuIcon(
+            "leftovers",
+            "M20,6h-8l-2,-2H4C2.9,4,2,4.9,2,6v12c0,1.1,0.9,2,2,2h16c1.1,0,2,-0.9,2,-2V8C22,6.9,21.1,6,20,6zM16,15H8v-2h8V15z",
+            PathFillType.EvenOdd,
+        ),
+    ),
+    OLD_ITEMS(
+        R.string.old_items,
+        menuIcon(
+            "old_items",
+            "M21,19V5c0,-1.1,-0.9,-2,-2,-2H5C3.9,3,3,3.9,3,5v14c0,1.1,0.9,2,2,2h14C20.1,21,21,20.1,21,19zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5L8.5,13.5z",
+            PathFillType.EvenOdd,
+        ),
+    ),
     SETTINGS(
         R.string.settings,
         menuIcon(
@@ -156,11 +172,24 @@ class TeeVViewModel(
     /** Time of day scheduled clean-ups start, in minutes after midnight. */
     var scheduleMinuteOfDay by mutableIntStateOf(repository.getScheduleMinuteOfDay())
         private set
+    /** Connected USB and SD drives. */
+    var drives by mutableStateOf(emptyList<DriveSummary>())
+        private set
     var isRefreshing by mutableStateOf(false)
         private set
     var duplicateGroups by mutableStateOf(emptyList<DuplicateGroup>())
         private set
     var isScanningDuplicates by mutableStateOf(false)
+        private set
+    /** Folders left behind by uninstalled apps, as of the last scan. */
+    var leftovers by mutableStateOf(emptyList<LeftoverFolder>())
+        private set
+    var isScanningLeftovers by mutableStateOf(false)
+        private set
+    /** Old captures and empty folders, as of the last scan. */
+    var oldItems by mutableStateOf(OldItems())
+        private set
+    var isScanningOldItems by mutableStateOf(false)
         private set
     var cleanupHistory by mutableStateOf(repository.getCleanupHistory())
         private set
@@ -170,6 +199,8 @@ class TeeVViewModel(
         private set
     /** Android's estimate for the next scheduled run; null when unknown or nothing is scheduled. */
     var nextScheduledRun by mutableStateOf<Long?>(null)
+        private set
+    var storageAlertOn by mutableStateOf(repository.isStorageAlertOn())
         private set
     var storageBreakdown by mutableStateOf<StorageBreakdown?>(null)
         private set
@@ -186,6 +217,7 @@ class TeeVViewModel(
         private set
 
     private var refreshJob: Job? = null
+    private var duplicateScanJob: Job? = null
 
     init {
         // Schedules from before the time-of-day option get lined up with it once.
@@ -208,9 +240,9 @@ class TeeVViewModel(
                 val appsDeferred = async { attempt { repository.loadApps() } }
                 val filesDeferred = async { attempt { repository.scanLargeFiles() } }
 
+                attempt { repository.removableDrives() }?.let { drives = it }
                 storageDeferred.await()?.let { storageSummary = it }
                 appsDeferred.await()?.let { apps = it }
-                filesDeferred.await()?.let { largeFiles = it }
                 cleanupHistory = repository.getCleanupHistory()
                 cleanupLog = repository.getCleanupLog()
                 lastAutomaticRun = repository.getLastAutomaticRun()
@@ -219,11 +251,20 @@ class TeeVViewModel(
                 scheduleOptions = repository.getScheduleOptions()
                 customFolders = repository.getCustomFolders()
                 attempt { repository.unreachableFolders(customFolders) }?.let { missingFolders = it }
+                // Last, because looking through all storage can take a while.
+                filesDeferred.await()?.let { largeFiles = it }
             } finally {
                 // A superseded refresh must not clear the flag while its replacement is running.
                 if (refreshJob === coroutineContext[Job]) isRefreshing = false
             }
         }
+    }
+
+    /** A drive was plugged in or removed: rescans, and drops results that may point at it. */
+    fun onDrivesChanged() {
+        invalidateDuplicates()
+        storageBreakdown?.let { loadBreakdown() }
+        refreshData()
     }
 
     fun loadBreakdown() {
@@ -290,21 +331,69 @@ class TeeVViewModel(
     fun findDuplicates() {
         if (isScanningDuplicates) return
         isScanningDuplicates = true
-        viewModelScope.launch {
+        duplicateScanJob = viewModelScope.launch {
             try {
                 attempt { repository.scanDuplicates() }?.let { duplicateGroups = it }
             } finally {
-                isScanningDuplicates = false
+                // A cancelled scan must not clear the flag while its replacement is running.
+                if (duplicateScanJob === coroutineContext[Job]) isScanningDuplicates = false
             }
         }
     }
 
-    fun deleteDuplicates(files: List<FileSummary>, onComplete: (CleanupResult) -> Unit) {
+    /** Deletes the extra copies in [group], keeping its first file. */
+    fun deleteDuplicates(group: DuplicateGroup, onComplete: (CleanupResult) -> Unit) {
         viewModelScope.launch {
-            val result = repository.deleteFiles(files)
+            val result = repository.deleteDuplicateExtras(group)
             record(CleanupKind.DUPLICATES, result)
             invalidateDuplicates()
             findDuplicates()
+            refreshData()
+            onComplete(result)
+        }
+    }
+
+    fun findLeftovers() {
+        if (isScanningLeftovers) return
+        isScanningLeftovers = true
+        viewModelScope.launch {
+            try {
+                attempt { repository.scanLeftovers() }?.let { leftovers = it }
+            } finally {
+                isScanningLeftovers = false
+            }
+        }
+    }
+
+    fun deleteLeftovers(folders: List<LeftoverFolder>, onComplete: (CleanupResult) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.deleteLeftovers(folders)
+            record(CleanupKind.LEFTOVERS, result)
+            invalidateDuplicates()
+            findLeftovers()
+            refreshData()
+            onComplete(result)
+        }
+    }
+
+    fun findOldItems() {
+        if (isScanningOldItems) return
+        isScanningOldItems = true
+        viewModelScope.launch {
+            try {
+                attempt { repository.scanOldItems() }?.let { oldItems = it }
+            } finally {
+                isScanningOldItems = false
+            }
+        }
+    }
+
+    fun deleteOldItems(items: OldItems, onComplete: (CleanupResult) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.deleteOldItems(items)
+            record(CleanupKind.OLD_ITEMS, result)
+            invalidateDuplicates()
+            findOldItems()
             refreshData()
             onComplete(result)
         }
@@ -323,8 +412,12 @@ class TeeVViewModel(
     /**
      * Drops duplicate groups that may no longer match the disk. A stale group is dangerous:
      * if its kept copy was deleted elsewhere, "delete extras" would remove the last copy.
+     * A scan still running may already have read the old state, so it is dropped as well.
      */
     private fun invalidateDuplicates() {
+        duplicateScanJob?.cancel()
+        duplicateScanJob = null
+        isScanningDuplicates = false
         duplicateGroups = emptyList()
     }
 
@@ -344,12 +437,16 @@ class TeeVViewModel(
 
     fun freeBytes(): Long = repository.freeBytes()
 
-    /** Records what Android's clear-all-caches prompt freed, measured against [freeBefore]. */
+    /**
+     * Records what Android's clear-all-caches prompt freed, measured against [freeBefore] (0 when
+     * unknown, which counts as nothing freed rather than all the free space there is).
+     */
     fun onSystemCachesCleared(freeBefore: Long, onComplete: (Long) -> Unit) {
         viewModelScope.launch {
             val freed = withContext(Dispatchers.IO) {
                 // Android doesn't report an item count, so only the bytes are recorded.
-                (repository.freeBytes() - freeBefore).coerceAtLeast(0L).also {
+                val freedBytes = if (freeBefore > 0L) (repository.freeBytes() - freeBefore).coerceAtLeast(0L) else 0L
+                freedBytes.also {
                     repository.recordCleanup(listOf(CleanupKind.APP_CACHES), CleanupResult(it, 0), automatic = false)
                 }
             }
@@ -370,6 +467,17 @@ class TeeVViewModel(
             viewModelScope.launch { nextScheduledRun = repository.getNextScheduledRun(waitMillis = 3_000L) }
         }
     }
+
+    fun setStorageAlert(on: Boolean) {
+        repository.setStorageAlert(on)
+        storageAlertOn = on
+        access = repository.readAccess()
+    }
+
+    /** Checked live, as it can change in Android's settings at any time. */
+    fun areNotificationsAllowed(): Boolean = repository.readAccess().notifications
+
+    fun openNotificationSettings() = repository.openNotificationSettings()
 
     fun openAppInfo(packageName: String) = repository.openAppInfo(packageName)
 

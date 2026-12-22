@@ -13,12 +13,16 @@ A modern, privacy-first cleaning assistant for Android TV. TeeVClean is optimize
 - **Storage Health Dashboard**: Used, free and total space at a glance, refreshed whenever the app returns to the foreground and after every clean-up.
 - **Cleanup**: Clear TeeVClean's own cache (internal, external, and code cache) in one pass, with a clear report of how much space was freed.
 - **Junk Sweep**: Remove leftover temp, log, and thumbnail files plus empty folders from the folders you grant.
-- **Large File Review**: Review oversized, stale and installer files (including APKs of apps already installed) from the folders you grant and the top of Downloads, Movies and Pictures, then delete the ones you select after a single confirmation.
-- **Duplicates**: Find files in the folders you grant that share an exact size and a matching SHA-256 fingerprint sampled from the start and end of each file; each group keeps its newest copy, and the extras go only after you confirm.
-- **Storage Breakdown**: See where space goes - apps and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
+- **Large File Review**: Review oversized, stale and installer files (including APKs of apps already installed) from the folders you grant and, with all-files access, everywhere on internal storage and connected USB or SD drives (outside the usual download and media folders, files under 1 MB are left out unless they are installers), then delete the ones you select after a single confirmation.
+- **USB and SD Drives**: On Android 11+ with all-files access, see how full each connected drive is, review its large files, pick its folders for scanning, and sweep its junk. The drive sweep is a separate option that is off until you tick it, because it also empties trash folders other computers left there; installers on drives are never removed automatically. Older versions reach drives through folders granted in the system picker.
+- **Duplicates**: Find files in the folders you grant or, with all-files access, anywhere on the same drive that share an exact size and a matching SHA-256 fingerprint sampled from the start, end and evenly spaced points of each file; each group keeps its newest copy, and the extras go only after you confirm.
+- **App Leftovers**: With all-files access, review folders left behind by uninstalled apps on internal storage and connected drives, then delete the ones you tick. Only folders named after a package, or made by a few well-known apps (RetroArch, PPSSPP, Dolphin, ES-DE), are suggested. Android 11+ hides `Android/data` and `Android/obb` from every app, so leftovers there are only found on older versions.
+- **Old Captures and Empty Folders**: With all-files access, review screenshots and screen recordings over 30 days old, and folders with no files in them, on internal storage and connected drives. Android's standard folders and your custom folders are never suggested.
+- **Storage Breakdown**: See where space goes - apps (preinstalled ones you can open included) and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
 - **Guided App Cache**: Open an app's system info screen, where its storage can be cleared - the only store-legal way to clear another app's cache on modern Android.
-- **Applications**: Sort apps by size and jump straight to an app's system info or uninstall prompt.
+- **Applications**: Sort apps by size and jump straight to an app's system info or uninstall prompt. Preinstalled apps you can open, such as streaming apps that came with the TV, are listed too.
 - **Device Health**: Monitor storage pressure, network connectivity, system uptime, and hardware details.
+- **Low Storage Alert**: Optional and off by default. Checks internal storage about every six hours and sends one notification when more than 85% is used, then not again until space has been freed. It never deletes anything.
 - **Clean-up History**: Every manual and scheduled run logged newest first (the last 50), with the categories cleaned, item count, space freed and a marker for runs that were stopped early, plus running totals on the dashboard and a clear button.
 - **D-Pad Optimized**: Fully navigable via remote control with clear focus indicators.
 - **Privacy First**: Everything stays on the device, and manual deletions are confirmed first. A cleanup schedule you enable also runs unattended, but only for the categories you tick (its own cache is always included).
@@ -62,8 +66,8 @@ graph TD
 
 ## 🔐 Permissions
 
-TeeVClean declares six permissions of its own and no `INTERNET` permission, so nothing it reads
-can be uploaded. All six are in
+TeeVClean declares eight permissions of its own and no `INTERNET` permission, so nothing it reads
+can be uploaded. All eight are in
 [`app/src/main/AndroidManifest.xml`](app/src/main/AndroidManifest.xml); WorkManager merges a few
 of its own into the built manifest, listed further down.
 
@@ -73,6 +77,8 @@ of its own into the built manifest, listed further down.
 | `PACKAGE_USAGE_STATS` | Optional. Reads each app's last-used time for the Applications list, and unlocks per-app size and cache figures from `StorageStatsManager` in Storage Breakdown. | Special access the user enables in system Settings; the Settings screen opens that page. Without it, last-used dates read as unknown and apps fall back to rough sizes. |
 | `MANAGE_EXTERNAL_STORAGE` | All files access: lets the built-in folder browser walk shared storage without a per-folder grant, and is required before Android will show its system-wide "clear all app caches" prompt. | Special access opened with `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` from the Settings screen's All Files Access row, Overview's Clean-up when a device-wide option needs it, the folder-picker fallback or the cache-clear action. **Android 11+ only**; older TVs work from the folders you grant. |
 | `ACCESS_NETWORK_STATE` | Device Health reports whether the active network reaches the internet. WorkManager also merges it in, but it is declared directly so the check never depends on a library. | Granted at install time. |
+| `POST_NOTIFICATIONS` | Optional. Shows the low storage alert. | Runtime prompt on Android 13+, only when you turn the alert on. |
+| `REQUEST_DELETE_PACKAGES` | Lets the Uninstall action in Applications open Android's uninstall prompt, which Android 9+ closes silently without it. You still confirm every removal. | Granted at install time. |
 | `READ_EXTERNAL_STORAGE` | Fallback read access on Android 7-10 devices that ship no system folder picker; it is also what `hasFullStorageAccess()` checks below API 30. | Runtime prompt, launched only when the document picker is missing. |
 | `WRITE_EXTERNAL_STORAGE` | Lets TeeVClean delete the shared-storage files it lists on Android 7-10, where those deletions go through the legacy permissions. Capped with `android:maxSdkVersion="29"`, so it stops existing at API 30. | Only requested when you choose TeeVClean's own folder browser on API 29 and below; the system folder picker is always tried first. Both grants are needed: with read access alone the app lists just the folders you grant, instead of offering files it cannot delete. |
 
@@ -126,6 +132,8 @@ TeeVClean/
 │       │   │   ├── TeeVViewModel.kt     # UI state, Screen enum, actions to the repository
 │       │   │   ├── TeeVRepository.kt    # scans, deletions, stats, prefs, scheduling
 │       │   │   ├── TeeVComponents.kt    # theme, sidebar, cards, dialogs, focus helpers
+│       │   │   ├── Leftovers.kt         # which folders count as left by uninstalled apps
+│       │   │   ├── StorageAlert.kt      # low storage check and its notification
 │       │   │   ├── CleanupWorker.kt     # WorkManager job behind scheduled clean-ups
 │       │   │   └── TeeVUtils.kt         # byte and duration formatting
 │       │   └── res/
@@ -135,8 +143,10 @@ TeeVClean/
 │       │       ├── values/              # strings.xml, styles.xml
 │       │       └── xml/                 # backup and data-extraction exclusions
 │       └── test/java/com/teevclean/
-│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (24)
-│           ├── TeeVViewModelTest.kt     # view-model behaviour (10)
+│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (32)
+│           ├── TeeVViewModelTest.kt     # view-model behaviour (18)
+│           ├── LeftoversTest.kt         # leftover rules on real folders (4)
+│           ├── VolumeCleanTest.kt       # drive and internal storage sweep on real files (5)
 │           └── ScreenshotRenderTest.kt  # headless Compose renderer for the Play screenshots
 ├── design/                          # brand SVGs and the visual-system notes
 ├── gradle/wrapper/                   # Gradle wrapper (9.9.3)
@@ -155,8 +165,8 @@ Where things live:
 - **Screens and routing**: every screen is an entry in the `Screen` enum in `TeeVViewModel.kt`,
   and `TeeVCleanApp` in `MainActivity.kt` switches on `viewModel.currentScreen`. The sidebar
   lists Overview, Cleanup, Large Files, Applications and Device Health and pins Settings at the
-  bottom; Storage Breakdown and Clean-up History open from Overview cards, and Duplicates opens
-  from Cleanup. While a sub-screen is open, the menu highlights the item it was opened from.
+  bottom; Storage Breakdown and Clean-up History open from Overview cards, and Duplicates,
+  App Leftovers and Old Captures & Empty Folders open from Cleanup. While a sub-screen is open, the menu highlights the item it was opened from.
 - **Device work**: all file, package and storage reads in `TeeVRepository.kt`, on
   `Dispatchers.IO`. The view model holds state with `mutableStateOf` and forwards user actions.
 - **Scheduled clean-ups**: `CleanupWorker` runs only the unattended-safe categories, records one

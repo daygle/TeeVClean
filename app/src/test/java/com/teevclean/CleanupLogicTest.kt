@@ -135,6 +135,95 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `partial downloads are only swept once settled`() {
+        val hour = 60L * 60 * 1000
+        val now = 1000 * hour
+        listOf("a.part", "b.partial", "c.crdownload", "d.download").forEach {
+            assertFalse("$it still downloading", FileClassifier.isSweepableFile(it, now - hour, now))
+            assertFalse("$it unknown date", FileClassifier.isSweepableFile(it, 0, now))
+            assertTrue("$it abandoned", FileClassifier.isSweepableFile(it, now - 25 * hour, now))
+        }
+    }
+
+    @Test
+    fun `a file has one identity as a document and as a path`() {
+        val root = "/storage/emulated/0"
+        val saf = "com.android.externalstorage.documents"
+        val path = FileIdentity.ofPath("$root/Movies/Film.mkv")
+        assertEquals(path, FileIdentity.ofDocument(saf, "primary:Movies/Film.mkv", root))
+        assertEquals(path, FileIdentity.ofDocument("com.android.providers.downloads.documents", "raw:$root/Movies/Film.mkv", root))
+        assertEquals(
+            FileIdentity.ofPath("/storage/1234-ABCD/Film.mkv"),
+            FileIdentity.ofDocument(saf, "1234-ABCD:Film.mkv", root),
+        )
+        assertFalse(path == FileIdentity.ofDocument(saf, "primary:Movies/Other.mkv", root))
+        // Another provider's ids are opaque, so they never collide with a path.
+        assertEquals("com.example.docs/primary:a", FileIdentity.ofDocument("com.example.docs", "primary:a", root))
+    }
+
+    @Test
+    fun `low storage alert shows once and resets only after space is freed`() {
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.85f, alreadyShown = false))
+        assertEquals(StorageAlertStep.NOTIFY, StorageAlertRule.next(0.86f, alreadyShown = false))
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.95f, alreadyShown = true))
+        assertEquals("just under the limit", StorageAlertStep.NOTHING, StorageAlertRule.next(0.84f, alreadyShown = true))
+        assertEquals(StorageAlertStep.CLEAR, StorageAlertRule.next(0.80f, alreadyShown = true))
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.80f, alreadyShown = false))
+    }
+
+    @Test
+    fun `old captures are known by name or folder and need a known age`() {
+        val now = 100 * day
+        val old = now - 31 * day
+        assertTrue(FileClassifier.isOldCapture("Screenshot_20260101.png", "Pictures", old, now))
+        assertTrue(FileClassifier.isOldCapture("screen-recording 1.mp4", "Movies", old, now))
+        assertTrue(FileClassifier.isOldCapture("IMG_1.jpg", "Screen Recordings", old, now))
+        assertFalse("recent", FileClassifier.isOldCapture("Screenshot_1.png", "Screenshots", now - 29 * day, now))
+        assertFalse("unknown date", FileClassifier.isOldCapture("Screenshot_1.png", "Screenshots", 0, now))
+        assertFalse("not a picture", FileClassifier.isOldCapture("notes.txt", "Screenshots", old, now))
+        assertFalse("own photo", FileClassifier.isOldCapture("holiday.jpg", "Pictures", old, now))
+        assertFalse("a film", FileClassifier.isOldCapture("Screen Time.mkv", "Movies", old, now))
+    }
+
+    @Test
+    fun `volume tells internal storage and each drive apart`() {
+        assertEquals("/storage/emulated/0", FileIdentity.volumeOf("/storage/emulated/0/movies/a.mkv"))
+        assertEquals("/storage/1234-abcd", FileIdentity.volumeOf("/storage/1234-abcd/movies/a.mkv"))
+        assertEquals("com.example.docs", FileIdentity.volumeOf("com.example.docs/primary:a/b"))
+    }
+
+    @Test
+    fun `deep review skips small files but keeps installers`() {
+        val mb = 1024L * 1024
+        assertTrue(FileClassifier.isWorthDeepReview("film.mkv", mb))
+        assertFalse(FileClassifier.isWorthDeepReview("save.dat", mb - 1))
+        assertTrue(FileClassifier.isWorthDeepReview("app.apk", 10))
+    }
+
+    @Test
+    fun `fingerprint covers small files whole and samples across large ones`() {
+        val mb = 1024L * 1024
+        assertEquals(listOf(0L to 3 * mb), FingerprintRanges.of(3 * mb))
+        listOf(4 * mb + 1, 700 * mb, 40_000 * mb).forEach { size ->
+            val ranges = FingerprintRanges.of(size)
+            assertEquals(0L, ranges.first().first)
+            assertEquals(size, ranges.last().let { it.first + it.second })
+            ranges.zipWithNext().forEach { (a, b) ->
+                assertTrue("in order, no overlap", b.first >= a.first + a.second)
+                assertTrue("no large unsampled gap", b.first - (a.first + a.second) <= size / 30)
+            }
+        }
+    }
+
+    @Test
+    fun `preinstalled apps are listed only when they can be opened`() {
+        assertTrue(AppSummary.isListed(preinstalled = true, launchable = true, ownPackage = false))
+        assertFalse(AppSummary.isListed(preinstalled = true, launchable = false, ownPackage = false))
+        assertTrue(AppSummary.isListed(preinstalled = false, launchable = false, ownPackage = false))
+        assertFalse(AppSummary.isListed(preinstalled = false, launchable = true, ownPackage = true))
+    }
+
+    @Test
     fun `trashed media is matched by android's trash prefix only`() {
         assertTrue(FileClassifier.isTrashed(".trashed-1735689600-IMG_0001.jpg"))
         assertTrue(FileClassifier.isTrashed(".TRASHED-1735689600-clip.mp4"))
