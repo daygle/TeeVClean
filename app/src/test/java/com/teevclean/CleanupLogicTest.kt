@@ -177,6 +177,14 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `preinstalled apps are listed only when they can be opened`() {
+        assertTrue(AppSummary.isListed(preinstalled = true, launchable = true, ownPackage = false))
+        assertFalse(AppSummary.isListed(preinstalled = true, launchable = false, ownPackage = false))
+        assertTrue(AppSummary.isListed(preinstalled = false, launchable = false, ownPackage = false))
+        assertFalse(AppSummary.isListed(preinstalled = false, launchable = true, ownPackage = true))
+    }
+
+    @Test
     fun `trashed media is matched by android's trash prefix only`() {
         assertTrue(FileClassifier.isTrashed(".trashed-1735689600-IMG_0001.jpg"))
         assertTrue(FileClassifier.isTrashed(".TRASHED-1735689600-clip.mp4"))

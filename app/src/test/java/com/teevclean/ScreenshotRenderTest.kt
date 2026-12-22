@@ -82,8 +82,8 @@ class ScreenshotRenderTest {
         coEvery { repository.getNextScheduledRun(any()) } returns null
         coEvery { repository.loadApps() } returns listOf(
             AppSummary("Kodi", "org.xbmc.kodi", 1_640L * mb, renderTime - TimeUnit.DAYS.toMillis(1)),
-            AppSummary("YouTube", "com.google.android.youtube.tv", 1_210L * mb, renderTime - TimeUnit.HOURS.toMillis(2)),
-            AppSummary("Netflix", "com.netflix.ninja", 890L * mb, renderTime - TimeUnit.HOURS.toMillis(5)),
+            AppSummary("YouTube", "com.google.android.youtube.tv", 1_210L * mb, renderTime - TimeUnit.HOURS.toMillis(2), preinstalled = true),
+            AppSummary("Netflix", "com.netflix.ninja", 890L * mb, renderTime - TimeUnit.HOURS.toMillis(5), preinstalled = true),
             AppSummary("Prime Video", "com.amazon.amazonvideo.livingroom", 640L * mb, renderTime - TimeUnit.DAYS.toMillis(3)),
             AppSummary("Disney+", "com.disney.disneyplus", 512L * mb, renderTime - TimeUnit.DAYS.toMillis(100)),
             AppSummary("Plex", "com.plexapp.android", 380L * mb, renderTime - TimeUnit.DAYS.toMillis(140)),

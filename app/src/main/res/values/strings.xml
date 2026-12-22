@@ -54,7 +54,7 @@
     <string name="no_large_files">No files were found in the accessible Downloads and media folders.</string>
     <string name="folder_access_disclaimer">Folder access uses Android\'s Storage Access Framework. You stay in control of the location.</string>
 
-    <string name="app_review_desc">Apps are sorted by storage used. Without usage access, sizes cover the installed app only and last-used dates are unavailable.</string>
+    <string name="app_review_desc">Apps are sorted by storage used, including ones that came with the TV. Without usage access, sizes cover the installed app only and last-used dates are unavailable.</string>
     <string name="app_review_cache_hint">To clear another app\'s cache, open it here, then choose Storage &#8250; Clear cache. Android does not allow apps to clear each other\'s caches directly.</string>
     <string name="usage_hint_title">Show Last-Used Dates</string>
     <string name="usage_hint_desc">Grant Usage Access to see when each app was last opened. App sizes and cache guidance work without it.</string>
@@ -182,6 +182,7 @@
         <item quantity="other">%1$d files (%2$s) will be permanently deleted. This cannot be undone.</item>
     </plurals>
 
+    <string name="preinstalled">Preinstalled</string>
     <string name="rarely_used_title">Rarely Used (90+ Days)</string>
     <string name="rarely_used_desc">Apps you haven\'t opened in over 3 months. Uninstall to reclaim space.</string>
     <string name="not_used_recently">Not Used in 6 Months</string>

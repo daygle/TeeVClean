@@ -852,7 +852,8 @@ private fun ApplicationsScreen(
 ) {
     val rarelyUsed = remember(apps, hasUsageAccess) {
         val cutoff = now() - TimeUnit.DAYS.toMillis(RARELY_USED_DAYS)
-        apps.filter { app ->
+        // Preinstalled apps can't be uninstalled, which is what this section offers.
+        apps.filterNot { it.preinstalled }.filter { app ->
             // With usage access, no recorded use means none in the whole usage window, the least
             // used of all; only apps installed before the cutoff count, so new ones aren't flagged.
             app.lastUsed in 1L until cutoff ||
@@ -895,9 +896,14 @@ private fun ApplicationsScreen(
                 Text(stringResource(R.string.all_apps_title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             }
             items(apps, key = { it.packageName }) { app ->
+                val details = listOfNotNull(
+                    stringResource(R.string.preinstalled).takeIf { app.preinstalled },
+                    lastUsedText(app.lastUsed, hasUsageAccess),
+                    app.packageName,
+                )
                 AppRow(
                     title = app.label,
-                    subtitle = "${app.packageName} • ${lastUsedText(app.lastUsed, hasUsageAccess)}",
+                    subtitle = details.joinToString(" • "),
                     subtitleColor = Muted,
                     size = formatBytes(app.size),
                     action = stringResource(R.string.app_info_btn),

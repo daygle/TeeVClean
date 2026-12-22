@@ -62,7 +62,19 @@ data class AppSummary(
     val size: Long,
     val lastUsed: Long,
     val installedAt: Long = 0L,
-)
+    /** Came with the TV. Android can clear or disable it, but not fully uninstall it. */
+    val preinstalled: Boolean = false,
+) {
+    companion object {
+        /**
+         * Whether an installed app is worth showing: everything the user installed, plus
+         * preinstalled apps that can be opened, such as streaming apps shipped with the TV.
+         * System parts with nothing to open are left out, as there is nothing to do about them.
+         */
+        fun isListed(preinstalled: Boolean, launchable: Boolean, ownPackage: Boolean): Boolean =
+            !ownPackage && (!preinstalled || launchable)
+    }
+}
 
 /** The special access TeeVClean has been granted, read together so the UI can observe it. */
 data class AccessState(
@@ -171,7 +183,7 @@ data class ScheduleOptions(
     val trash: Boolean = false,
 )
 
-/** A device-storage breakdown. [systemAndOtherBytes] is what used space isn't attributed to user apps. */
+/** A device-storage breakdown. [systemAndOtherBytes] is what used space isn't attributed to listed apps. */
 data class StorageBreakdown(
     val totalBytes: Long,
     val freeBytes: Long,
@@ -510,10 +522,22 @@ class TeeVRepository(private val context: Context) {
         StorageSummary((total - free).coerceIn(0L, total), total)
     }
 
-    /** Installed apps the user can remove, excluding system apps and TeeVClean itself. */
-    private fun userApps(): List<ApplicationInfo> =
-        context.packageManager.getInstalledApplications(0)
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
+    private fun isPreinstalled(app: ApplicationInfo): Boolean = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+
+    /** Packages with an entry on the TV home screen or in a regular launcher. */
+    private fun launchablePackages(): Set<String> =
+        listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER).flatMapTo(mutableSetOf()) { category ->
+            context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+                .map { it.activityInfo.packageName }
+        }
+
+    /** The apps shown in Applications and counted in Storage; see [AppSummary.isListed]. */
+    private fun listedApps(): List<ApplicationInfo> {
+        val launchable = launchablePackages()
+        return context.packageManager.getInstalledApplications(0).filter {
+            AppSummary.isListed(isPreinstalled(it), it.packageName in launchable, it.packageName == context.packageName)
+        }
+    }
 
     private fun storageStatsManager(): StorageStatsManager? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -540,7 +564,7 @@ class TeeVRepository(private val context: Context) {
     }
 
     /**
-     * Breaks device storage into user-app usage (with its cache subtotal) and everything else.
+     * Breaks device storage into app usage (with its cache subtotal) and everything else.
      * App attribution needs usage access + API 26; without it [StorageBreakdown.appDataKnown] is
      * false and only total/free are meaningful.
      */
@@ -549,7 +573,7 @@ class TeeVRepository(private val context: Context) {
         val statsManager = storageStatsManager()
             ?: return@withContext StorageBreakdown(total, free, 0L, 0L, false)
 
-        val apps = userApps()
+        val apps = listedApps()
         val perApp = coroutineScope {
             apps.map { app -> async { packageBytes(statsManager, app.packageName) } }.awaitAll()
         }.filterNotNull()
@@ -1235,7 +1259,7 @@ class TeeVRepository(private val context: Context) {
         val statsManager = storageStatsManager()
 
         coroutineScope {
-            userApps().map { app ->
+            listedApps().map { app ->
                 async {
                     // Fall back to the APK size when the full footprint is unavailable.
                     val size = packageBytes(statsManager, app.packageName)?.total
@@ -1246,7 +1270,14 @@ class TeeVRepository(private val context: Context) {
                     } catch (_: PackageManager.NameNotFoundException) {
                         0L
                     }
-                    AppSummary(app.loadLabel(pm).toString(), app.packageName, size, lastUsed[app.packageName] ?: 0L, installedAt)
+                    AppSummary(
+                        app.loadLabel(pm).toString(),
+                        app.packageName,
+                        size,
+                        lastUsed[app.packageName] ?: 0L,
+                        installedAt,
+                        isPreinstalled(app),
+                    )
                 }
             }.awaitAll()
         }.sortedByDescending { it.size }

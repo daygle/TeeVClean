@@ -15,9 +15,9 @@ A modern, privacy-first cleaning assistant for Android TV. TeeVClean is optimize
 - **Junk Sweep**: Remove leftover temp, log, and thumbnail files plus empty folders from the folders you grant.
 - **Large File Review**: Review oversized, stale and installer files (including APKs of apps already installed) from the folders you grant and the top of Downloads, Movies and Pictures, then delete the ones you select after a single confirmation.
 - **Duplicates**: Find files in the folders you grant that share an exact size and a matching SHA-256 fingerprint sampled from the start, end and evenly spaced points of each file; each group keeps its newest copy, and the extras go only after you confirm.
-- **Storage Breakdown**: See where space goes - apps and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
+- **Storage Breakdown**: See where space goes - apps (preinstalled ones you can open included) and their caches, the system and everything else, and free space - with app attribution shown once usage access is granted.
 - **Guided App Cache**: Open an app's system info screen, where its storage can be cleared - the only store-legal way to clear another app's cache on modern Android.
-- **Applications**: Sort apps by size and jump straight to an app's system info or uninstall prompt.
+- **Applications**: Sort apps by size and jump straight to an app's system info or uninstall prompt. Preinstalled apps you can open, such as streaming apps that came with the TV, are listed too.
 - **Device Health**: Monitor storage pressure, network connectivity, system uptime, and hardware details.
 - **Clean-up History**: Every manual and scheduled run logged newest first (the last 50), with the categories cleaned, item count, space freed and a marker for runs that were stopped early, plus running totals on the dashboard and a clear button.
 - **D-Pad Optimized**: Fully navigable via remote control with clear focus indicators.
@@ -136,7 +136,7 @@ TeeVClean/
 │       │       ├── values/              # strings.xml, styles.xml
 │       │       └── xml/                 # backup and data-extraction exclusions
 │       └── test/java/com/teevclean/
-│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (27)
+│           ├── CleanupLogicTest.kt      # classifier, filter, log codec, timing rules (28)
 │           ├── TeeVViewModelTest.kt     # view-model behaviour (14)
 │           └── ScreenshotRenderTest.kt  # headless Compose renderer for the Play screenshots
 ├── design/                          # brand SVGs and the visual-system notes
