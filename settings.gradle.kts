@@ -1,8 +1,10 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
+        // Ahead of Maven Central, which often refuses shared CI runners with HTTP 429; the first
+        // repository that has a plugin serves it.
         gradlePluginPortal()
+        mavenCentral()
     }
 }
 
