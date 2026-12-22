@@ -208,6 +208,17 @@
         <item quantity="one">Delete %1$d Extra Copy</item>
         <item quantity="other">Delete %1$d Extra Copies</item>
     </plurals>
+    <string name="storage_alert">Low Storage Alert</string>
+    <string name="storage_alert_desc">Get a notification when more than %1$d%% of internal storage is used. Checked a few times a day; nothing is deleted.</string>
+    <string name="storage_alert_on">On</string>
+    <string name="storage_alert_blocked">On, but Android is blocking notifications</string>
+    <string name="storage_alert_allow">Allow notifications for TeeVClean, then turn the alert on here.</string>
+    <string name="storage_alert_allow_btn">Allow</string>
+    <string name="storage_alert_title">Storage Is Running Low</string>
+    <string name="storage_alert_text">%1$s free. Open TeeVClean to make room.</string>
+    <string name="turn_on">Turn On</string>
+    <string name="turn_off">Turn Off</string>
+
     <string name="leftovers">App Leftovers</string>
     <string name="leftovers_card_desc">Review folders left behind by apps you have uninstalled.</string>
     <string name="leftovers_desc">Folders from apps that are no longer installed. They can hold game saves or settings, and on a USB drive may belong to another device.</string>

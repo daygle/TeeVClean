@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.URLDecoder
 import java.text.DateFormat
+import kotlin.math.roundToInt
 
 val Ink = Color(0xFF101311)
 val Panel = Color(0xFF191E1A)
@@ -397,6 +398,8 @@ fun SettingsScreen(
     missingFolders: Set<String>,
     access: AccessState,
     appVersion: String,
+    storageAlertOn: Boolean,
+    onSetStorageAlert: (Boolean) -> Unit,
     onEditSchedule: () -> Unit,
     onEnableUsage: () -> Unit,
     onEnableStorage: () -> Unit,
@@ -441,6 +444,31 @@ fun SettingsScreen(
                         }
                         TvButton(onClick = onEditSchedule) {
                             Text(stringResource(R.string.schedule_change))
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(20.dp)) {
+                    Text(stringResource(R.string.storage_alert), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    // On, but blocked in Android's settings: offer the way back instead of claiming it works.
+                    val blocked = storageAlertOn && !access.notifications
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text(
+                                stringResource(if (blocked) R.string.storage_alert_blocked else if (storageAlertOn) R.string.storage_alert_on else R.string.freq_off),
+                                color = if (blocked) Warning else Muted,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(stringResource(R.string.storage_alert_desc, (LOW_SPACE_FRACTION * 100).roundToInt()), color = Muted, fontSize = 13.sp)
+                        }
+                        if (blocked) {
+                            TvButton(onClick = { onSetStorageAlert(true) }) { Text(stringResource(R.string.storage_alert_allow_btn)) }
+                            Spacer(Modifier.width(12.dp))
+                        }
+                        TvButton(onClick = { onSetStorageAlert(!storageAlertOn) }) {
+                            Text(stringResource(if (storageAlertOn) R.string.turn_off else R.string.turn_on))
                         }
                     }
                 }

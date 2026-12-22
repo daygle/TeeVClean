@@ -187,6 +187,8 @@ class TeeVViewModel(
     /** Android's estimate for the next scheduled run; null when unknown or nothing is scheduled. */
     var nextScheduledRun by mutableStateOf<Long?>(null)
         private set
+    var storageAlertOn by mutableStateOf(repository.isStorageAlertOn())
+        private set
     var storageBreakdown by mutableStateOf<StorageBreakdown?>(null)
         private set
     var isLoadingBreakdown by mutableStateOf(false)
@@ -429,6 +431,17 @@ class TeeVViewModel(
             viewModelScope.launch { nextScheduledRun = repository.getNextScheduledRun(waitMillis = 3_000L) }
         }
     }
+
+    fun setStorageAlert(on: Boolean) {
+        repository.setStorageAlert(on)
+        storageAlertOn = on
+        access = repository.readAccess()
+    }
+
+    /** Checked live, as it can change in Android's settings at any time. */
+    fun areNotificationsAllowed(): Boolean = repository.readAccess().notifications
+
+    fun openNotificationSettings() = repository.openNotificationSettings()
 
     fun openAppInfo(packageName: String) = repository.openAppInfo(packageName)
 

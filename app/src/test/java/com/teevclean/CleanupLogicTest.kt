@@ -162,6 +162,16 @@ class CleanupLogicTest {
     }
 
     @Test
+    fun `low storage alert shows once and resets only after space is freed`() {
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.85f, alreadyShown = false))
+        assertEquals(StorageAlertStep.NOTIFY, StorageAlertRule.next(0.86f, alreadyShown = false))
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.95f, alreadyShown = true))
+        assertEquals("just under the limit", StorageAlertStep.NOTHING, StorageAlertRule.next(0.84f, alreadyShown = true))
+        assertEquals(StorageAlertStep.CLEAR, StorageAlertRule.next(0.80f, alreadyShown = true))
+        assertEquals(StorageAlertStep.NOTHING, StorageAlertRule.next(0.80f, alreadyShown = false))
+    }
+
+    @Test
     fun `volume tells internal storage and each drive apart`() {
         assertEquals("/storage/emulated/0", FileIdentity.volumeOf("/storage/emulated/0/movies/a.mkv"))
         assertEquals("/storage/1234-abcd", FileIdentity.volumeOf("/storage/1234-abcd/movies/a.mkv"))

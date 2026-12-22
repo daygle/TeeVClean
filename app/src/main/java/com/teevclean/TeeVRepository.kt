@@ -89,6 +89,8 @@ data class AccessState(
     val allFiles: Boolean = false,
     /** At least one folder granted through the system picker, or all-files access. */
     val folders: Boolean = false,
+    /** Whether Android lets TeeVClean show notifications, which the low storage alert needs. */
+    val notifications: Boolean = false,
 )
 
 /**
@@ -540,7 +542,12 @@ class TeeVRepository(private val context: Context) {
         } catch (_: Exception) {
             false
         }
-        return AccessState(usage = hasUsageAccess(), allFiles = allFiles, folders = folders)
+        return AccessState(
+            usage = hasUsageAccess(),
+            allFiles = allFiles,
+            folders = folders,
+            notifications = StorageAlertNotifier(context).isAllowed(),
+        )
     }
 
     /** Total and available bytes of the data partition. */
@@ -1572,6 +1579,51 @@ class TeeVRepository(private val context: Context) {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(CLEANUP_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
+    fun isStorageAlertOn(): Boolean = prefs.getBoolean(KEY_STORAGE_ALERT, false)
+
+    /** Turns the low storage alert on or off. The first check runs right away. */
+    fun setStorageAlert(on: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_STORAGE_ALERT, on)
+            remove(KEY_STORAGE_ALERT_SHOWN)
+        }
+        val workManager = WorkManager.getInstance(context)
+        if (on) {
+            workManager.enqueueUniquePeriodicWork(
+                STORAGE_ALERT_WORK,
+                ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+                PeriodicWorkRequestBuilder<StorageAlertWorker>(STORAGE_ALERT_HOURS, TimeUnit.HOURS).build(),
+            )
+        } else {
+            workManager.cancelUniqueWork(STORAGE_ALERT_WORK)
+            StorageAlertNotifier(context).clear()
+        }
+    }
+
+    /** One background check of internal storage; see [StorageAlertRule]. */
+    suspend fun checkStorageAlert() {
+        if (!isStorageAlertOn()) return
+        val storage = readStorage()
+        val notifier = StorageAlertNotifier(context)
+        when (StorageAlertRule.next(storage.fraction, prefs.getBoolean(KEY_STORAGE_ALERT_SHOWN, false))) {
+            // Only counts as shown if it was, so an alert blocked now still comes once allowed.
+            StorageAlertStep.NOTIFY -> if (notifier.show(storage.free)) prefs.edit { putBoolean(KEY_STORAGE_ALERT_SHOWN, true) }
+            StorageAlertStep.CLEAR -> {
+                notifier.clear()
+                prefs.edit { remove(KEY_STORAGE_ALERT_SHOWN) }
+            }
+            StorageAlertStep.NOTHING -> Unit
+        }
+    }
+
+    fun openNotificationSettings() {
+        val opened = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && startActivitySafely(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+        // Many TVs have no such screen; notifications are then on the app info page.
+        if (!opened) openAppInfo(context.packageName)
+    }
+
     fun openAppInfo(packageName: String) {
         startActivitySafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
     }
@@ -1646,6 +1698,8 @@ class TeeVRepository(private val context: Context) {
 
         /** Unique WorkManager name; the value predates daily/monthly schedules and must stay stable. */
         const val CLEANUP_WORK = "weekly-cache-cleanup"
+        private const val STORAGE_ALERT_WORK = "storage-alert"
+        private const val STORAGE_ALERT_HOURS = 6L
         const val INCLUDE_SWEEP = "include_sweep"
         const val INCLUDE_DEVICE_SWEEP = "include_device_sweep"
         const val INCLUDE_DRIVE_SWEEP = "include_drive_sweep"
@@ -1678,6 +1732,9 @@ class TeeVRepository(private val context: Context) {
 
         /** When the next scheduled run is planned for; each run plans the following one from it. */
         private const val KEY_NEXT_TARGET = "cleanup_next_target"
+
+        private const val KEY_STORAGE_ALERT = "storage_alert"
+        private const val KEY_STORAGE_ALERT_SHOWN = "storage_alert_shown"
 
         /** The log keeps only the most recent clean-ups. */
         private const val MAX_LOG_ENTRIES = 50

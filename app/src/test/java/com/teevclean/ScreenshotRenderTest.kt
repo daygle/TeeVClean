@@ -71,11 +71,12 @@ class ScreenshotRenderTest {
         every { repository.getCleanupLog() } returns emptyList()
         every { repository.getLastAutomaticRun() } returns renderTime - TimeUnit.DAYS.toMillis(2)
         every { repository.getScheduleMinuteOfDay() } returns 3 * 60
+        every { repository.isStorageAlertOn() } returns true
         every { repository.getFileFilter() } returns FileFilter()
         every { repository.hasFullStorageAccess() } returns true
         // Usage access granted, so Applications shows real sizes and last-used dates (as it does
         // for a user who enabled it) instead of the onboarding card.
-        every { repository.readAccess() } returns AccessState(usage = true, allFiles = true, folders = true)
+        every { repository.readAccess() } returns AccessState(usage = true, allFiles = true, folders = true, notifications = true)
         coEvery { repository.unreachableFolders(any()) } returns emptySet()
         coEvery { repository.removableDrives() } returns emptyList()
         coEvery { repository.readStorage() } returns
@@ -107,6 +108,7 @@ class ScreenshotRenderTest {
                 onRequestStorageAccess = {},
                 onRequestFullAccess = {},
                 onAddFolder = {},
+                onEnableStorageAlert = {},
                 onClearAllCaches = { _ -> },
                 now = { renderTime },
             )

@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -159,6 +160,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        when {
+            granted -> viewModel.setStorageAlert(true)
+            // Refused just now: leave it at that.
+            shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS) -> Unit
+            // Refused before, so Android no longer asks and only its settings can allow it.
+            else -> openNotificationSettings()
+        }
+    }
+
+    /** Turns the low storage alert on, first asking for notifications if Android blocks them. */
+    private fun enableStorageAlert() {
+        when {
+            viewModel.areNotificationsAllowed() -> viewModel.setStorageAlert(true)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            else -> openNotificationSettings()
+        }
+    }
+
+    private fun openNotificationSettings() {
+        Toast.makeText(this, R.string.storage_alert_allow, Toast.LENGTH_LONG).show()
+        viewModel.openNotificationSettings()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Android may restart the app while its clear-caches prompt is open.
@@ -180,6 +207,7 @@ class MainActivity : ComponentActivity() {
                     onRequestFullAccess = ::requestFullStorageAccess,
                     // Duplicate and temp-file scans only cover picked folders, so adding one is always allowed.
                     onAddFolder = ::pickFolder,
+                    onEnableStorageAlert = ::enableStorageAlert,
                     onClearAllCaches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { then -> clearAllAppCaches(then) } else null,
                 )
                 if (offerOwnBrowser.value) {
@@ -315,6 +343,8 @@ fun TeeVCleanApp(
     /** Asks for all-files access (Android 11+) or the legacy storage permissions (Android 7-10). */
     onRequestFullAccess: () -> Unit,
     onAddFolder: () -> Unit,
+    /** Turns the low storage alert on, asking for notifications first when needed. */
+    onEnableStorageAlert: () -> Unit,
     /** Opens Android's clear-all-caches prompt (Android 11+), then runs the given continuation once it closes. */
     onClearAllCaches: ((then: () -> Unit) -> Unit)?,
     /** Wall-clock time source for age-based UI decisions; tests pass a fixed value. */
@@ -594,6 +624,8 @@ fun TeeVCleanApp(
                             missingFolders = viewModel.missingFolders,
                             access = access,
                             appVersion = BuildConfig.VERSION_NAME,
+                            storageAlertOn = viewModel.storageAlertOn,
+                            onSetStorageAlert = { on -> if (on) onEnableStorageAlert() else viewModel.setStorageAlert(false) },
                             onEditSchedule = { showSchedule = true },
                             onEnableUsage = { openUsageAccessSettings(context) },
                             onEnableStorage = onRequestStorageAccess,

@@ -267,6 +267,20 @@ class TeeVViewModelTest {
     }
 
     @Test
+    fun `turning the storage alert on saves it and re-reads whether it can show`() {
+        every { repository.isStorageAlertOn() } returns false
+        val vm = viewModel()
+        assertFalse(vm.storageAlertOn)
+        every { repository.readAccess() } returns AccessState(notifications = true)
+
+        vm.setStorageAlert(true)
+
+        verify { repository.setStorageAlert(true) }
+        assertTrue(vm.storageAlertOn)
+        assertTrue(vm.access.notifications)
+    }
+
+    @Test
     fun `updating the file filter persists it and rescans`() {
         val vm = viewModel()
         val filter = FileFilter(minSize = 1024, minAgeDays = 7, showInstallers = false)
