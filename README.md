@@ -2,7 +2,7 @@
 
 [![Android CI](https://github.com/daygle/TeeVClean/actions/workflows/android-ci.yml/badge.svg)](https://github.com/daygle/TeeVClean/actions/workflows/android-ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Android%20TV-green.svg)](https://developer.android.com/tv)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A modern, privacy-first cleaning assistant for Android TV. TeeVClean is optimized for the 10-foot experience, providing a calm and intuitive way to manage your TV's storage and health.
 
@@ -208,4 +208,4 @@ For the best experience, deploy to a physical TV or a TV emulator with landscape
 
 ## 📄 License
 
-Copyright 2026 daygle. Licensed under the Apache License, Version 2.0.
+Copyright 2026 daygle. Licensed under the [MIT License](LICENSE).
