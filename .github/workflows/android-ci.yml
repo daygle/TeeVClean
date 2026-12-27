@@ -37,7 +37,7 @@ jobs:
     # The same checks the release workflow gates on (release lint, no Gradle warnings), so a
     # problem shows up on the pull request rather than when a version is tagged.
     - name: Build, test and lint
-      run: ./gradlew assembleDebug testDebugUnitTest lintDebug lintRelease --warning-mode=fail --console=plain
+      run: ./gradlew assembleDebug testDebugUnitTest lintDebug lintRelease --build-cache --warning-mode=fail --console=plain
 
     - name: Upload Debug APK
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
